@@ -229,3 +229,48 @@ func TestFragment6NoIPv6(t *testing.T) {
 		t.Fatal("expected error for packet with no IPv6 layer")
 	}
 }
+
+func TestFragmentLimits(t *testing.T) {
+	for _, v6 := range []bool{false, true} {
+		ip, limit := NewIP(), 65515
+		split := func(p *packet.Packet) ([]*packet.Packet, error) { return Fragment(p, 1480) }
+		if v6 {
+			ip, limit = NewIPv6(), 65535
+			split = func(p *packet.Packet) ([]*packet.Packet, error) { return Fragment6(p, 65528, 1) }
+		}
+		if fs, err := split(packet.NewFrom(ip)); err != nil || len(fs) != 1 {
+			t.Fatalf("empty %s: %v", ip.Proto(), err)
+		}
+		if _, err := split(packet.NewFrom(ip, NewRawWith(make([]byte, limit+1)))); err == nil {
+			t.Fatalf("accepted oversized %s payload", ip.Proto())
+		}
+	}
+}
+
+func TestFragment6WireSize(t *testing.T) {
+	ip := NewIPv6()
+	_ = ip.Set("dst", "2001:db8::1")
+	_ = ip.Set("nh", IPv6NextHdrTCP)
+	fs, err := Fragment6(packet.NewFrom(ip, NewRawWith(make([]byte, 65535))), 65528, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := 0
+	for _, f := range fs {
+		wire, err := f.Build()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(wire)-40 > 65535 {
+			t.Fatal("IPv6 payload length overflow")
+		}
+		parsed, err := packet.DissectByProto(wire, "IPv6")
+		if err != nil || !parsed.HasLayer("Raw") {
+			t.Fatalf("missing raw fragment: %v", err)
+		}
+		total += len(wire) - 48
+	}
+	if total != 65535 {
+		t.Fatalf("payload length %d", total)
+	}
+}

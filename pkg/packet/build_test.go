@@ -1,6 +1,7 @@
 package packet
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/smallnest/goscapy/pkg/fields"
@@ -297,6 +298,63 @@ func TestBuildIntoMatchesBuild(t *testing.T) {
 		if intoOut[i] != b {
 			t.Errorf("byte %d: Build=%#x, BuildInto=%#x", i, b, intoOut[i])
 		}
+	}
+}
+
+func TestBuildIntoBounds(t *testing.T) {
+	const proto = "TestBounds"
+	RegisterBuildHook(proto, func(_ *Packet, index int, upper, buf []byte) (int, error) {
+		if index != 1 || len(buf) != 1 || !bytes.Equal(upper, []byte{0x22, 0x33}) {
+			t.Fatalf("hook index %d, size %d, upper %x", index, len(buf), upper)
+		}
+		buf[0] = 0x11
+		return 1, nil
+	})
+	t.Cleanup(func() { delete(buildHooks, proto) })
+	p := NewFrom(
+		NewLayer("Skipped", []fields.Field{fields.NewByteField("a", 0x99)}),
+		NewLayer(proto, []fields.Field{fields.NewByteField("b", 0)}),
+		NewLayer("Payload", []fields.Field{fields.NewShortField("c", 0x2233)}),
+	)
+	for start := range 2 {
+		build := p.BuildInto
+		if start == 1 {
+			build = func(buf []byte) ([]byte, error) { return p.BuildFromInto(1, buf) }
+		}
+		want := []byte{0x99, 0x11, 0x22, 0x33}[start:]
+		short := bytes.Repeat([]byte{0xee}, len(want)-1)
+		original := bytes.Clone(short)
+		if _, err := build(short[:len(short):len(short)]); err == nil || !bytes.Equal(short, original) {
+			t.Fatalf("start %d, short buffer %x, error %v", start, short, err)
+		}
+		for _, buf := range [][]byte{make([]byte, 0, len(want)), bytes.Repeat([]byte{0xee}, 16)} {
+			got, err := build(buf)
+			if err != nil || !bytes.Equal(got, want) || &got[0] != &buf[:cap(buf)][0] {
+				t.Fatalf("start %d: got %x, want %x, error %v", start, got, want, err)
+			}
+			if len(buf) > len(want) && !bytes.Equal(buf[len(want):], bytes.Repeat([]byte{0xee}, len(buf)-len(want))) {
+				t.Fatal("wrote beyond packet")
+			}
+		}
+	}
+}
+
+func TestBuildHookDependencies(t *testing.T) {
+	const lower, upper = "TestLower", "TestUpper"
+	RegisterBuildHook(lower, func(pkt *Packet, i int, _, buf []byte) (int, error) {
+		buf[0] = 0x5a
+		return 1, pkt.Layers()[i].Set("derived", buf[0])
+	})
+	RegisterBuildHook(upper, func(pkt *Packet, i int, _, buf []byte) (int, error) {
+		v, _ := pkt.Layers()[i-1].Get("derived")
+		buf[0] = v.(uint8)
+		return 1, nil
+	})
+	t.Cleanup(func() { delete(buildHooks, lower); delete(buildHooks, upper) })
+	p := NewFrom(NewLayer(lower, []fields.Field{fields.NewByteField("derived", 0)}),
+		NewLayer(upper, []fields.Field{fields.NewByteField("value", 0)}))
+	if got, err := p.Build(); err != nil || !bytes.Equal(got, []byte{0x5a, 0x5a}) {
+		t.Fatalf("upper hook did not see derived field: %x, %v", got, err)
 	}
 }
 

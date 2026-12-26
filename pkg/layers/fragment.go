@@ -1,6 +1,9 @@
 package layers
 
 import (
+	"fmt"
+	"slices"
+
 	"github.com/smallnest/goscapy/pkg/packet"
 )
 
@@ -25,70 +28,7 @@ const DefaultFragSize = 1480
 // already fits in a single fragment, a one-element slice containing a copy of
 // the packet is returned.
 func Fragment(pkt *packet.Packet, fragSize int) ([]*packet.Packet, error) {
-	if fragSize <= 0 {
-		fragSize = DefaultFragSize
-	}
-	// Fragment offsets count in 8-byte units, so each non-final fragment's
-	// payload must be a multiple of 8 bytes.
-	fragSize -= fragSize % 8
-	if fragSize == 0 {
-		fragSize = 8
-	}
-
-	ipIdx := layerIndex(pkt, "IP")
-	if ipIdx < 0 {
-		return nil, errNoIP
-	}
-
-	// Build the L4 payload: everything above the IP layer.
-	payload, err := pkt.BuildFrom(ipIdx + 1)
-	if err != nil {
-		return nil, err
-	}
-
-	// Single fragment: nothing to split.
-	if len(payload) <= fragSize {
-		return []*packet.Packet{pkt.Copy()}, nil
-	}
-
-	origIP := pkt.Layers()[ipIdx]
-	origFragVal, _ := origIP.Get("frag")
-	origFrag, _ := origFragVal.(uint16)
-
-	var result []*packet.Packet
-	for off := 0; off < len(payload); off += fragSize {
-		end := off + fragSize
-		more := true
-		if end >= len(payload) {
-			end = len(payload)
-			more = false
-		}
-		chunk := payload[off:end]
-
-		// Clone lower layers (e.g. Ethernet) and the IP header.
-		newPkt := packet.New()
-		for i := 0; i < ipIdx; i++ {
-			newPkt.Push(pkt.Layers()[i].Copy())
-		}
-		ip := origIP.Copy()
-
-		// Fragment offset is in 8-byte units; MF flag in bit 0 of the high byte.
-		fragOff := uint16(off / 8)
-		fragField := fragOff & 0x1FFF
-		if more {
-			fragField |= 0x2000 // MF flag (bit 13)
-		}
-		// Preserve DF if it was set on the original.
-		if origFrag&0x4000 != 0 {
-			fragField |= 0x4000
-		}
-		_ = ip.Set("frag", fragField)
-
-		newPkt.Push(ip)
-		newPkt.Push(NewRawWith(chunk))
-		result = append(result, newPkt)
-	}
-	return result, nil
+	return fragment(pkt, fragSize, "IP", 0)
 }
 
 // Fragment6 splits an IPv6 packet into fragments using an IPv6 Fragment
@@ -102,87 +42,75 @@ func Fragment(pkt *packet.Packet, fragSize int) ([]*packet.Packet, error) {
 // DefaultFragSize is used. If the payload already fits, a one-element slice
 // containing a copy of the packet is returned.
 func Fragment6(pkt *packet.Packet, fragSize int, fragID uint32) ([]*packet.Packet, error) {
-	if fragSize <= 0 {
-		fragSize = DefaultFragSize
-	}
-	fragSize -= fragSize % 8
-	if fragSize == 0 {
-		fragSize = 8
-	}
+	return fragment(pkt, fragSize, "IPv6", fragID)
+}
 
-	ipIdx := layerIndex(pkt, "IPv6")
-	if ipIdx < 0 {
-		return nil, errNoIPv6
+func fragment(pkt *packet.Packet, size int, proto string, id uint32) ([]*packet.Packet, error) {
+	ip := pkt.GetLayer(proto)
+	if ip == nil {
+		if proto == "IP" {
+			return nil, fmt.Errorf("layers: Fragment: packet has no IP layer")
+		}
+		return nil, fmt.Errorf("layers: Fragment6: packet has no IPv6 layer")
 	}
-
-	payload, err := pkt.BuildFrom(ipIdx + 1)
+	first := slices.Index(pkt.Layers(), ip) + 1
+	if first == pkt.Len() {
+		return []*packet.Packet{pkt.Copy()}, nil
+	}
+	payload, err := pkt.BuildFrom(first)
 	if err != nil {
 		return nil, err
 	}
-
-	origIP := pkt.Layers()[ipIdx]
-	// The Next Header value that the fragment header should advertise is the
-	// IPv6 header's current nh (the protocol of the first fragmentable header).
-	nhVal, _ := origIP.Get("nh")
-	innerNH, _ := nhVal.(uint8)
-
-	if len(payload) <= fragSize {
+	limit := 65535
+	if proto == "IP" {
+		limit -= 20
+	}
+	if len(payload) > limit {
+		return nil, fmt.Errorf("layers: %s payload exceeds %d bytes", proto, limit)
+	}
+	if size <= 0 {
+		size = DefaultFragSize
+	}
+	size = max(8, size-size%8)
+	if len(payload) <= size {
 		return []*packet.Packet{pkt.Copy()}, nil
 	}
 
-	var result []*packet.Packet
-	for off := 0; off < len(payload); off += fragSize {
-		end := off + fragSize
-		more := true
-		if end >= len(payload) {
-			end = len(payload)
-			more = false
+	if proto == "IPv6" {
+		// The 8-byte extension header counts toward the IPv6 payload limit.
+		size = min(size, (65535-8)&^7)
+	}
+	result := make([]*packet.Packet, 0, (len(payload)+size-1)/size)
+	for off := 0; off < len(payload); off += size {
+		end := min(off+size, len(payload))
+		f := packet.New()
+		for _, l := range pkt.Layers()[:first] {
+			f.Push(l.Copy())
 		}
-		chunk := payload[off:end]
-
-		newPkt := packet.New()
-		for i := 0; i < ipIdx; i++ {
-			newPkt.Push(pkt.Layers()[i].Copy())
+		header := f.Last()
+		more := end < len(payload)
+		if proto == "IP" {
+			v, _ := ip.Get("frag")
+			flags, _ := v.(uint16)
+			field := flags&0x4000 | uint16(off/8) // preserve DF
+			if more {
+				field |= 0x2000
+			}
+			_ = header.Set("frag", field)
+		} else {
+			nh, _ := ip.Get("nh")
+			_ = header.Set("nh", IPv6ExtHdrFragment)
+			ext := NewIPv6Fragment()
+			_ = ext.Set("nh", nh)
+			field := uint16(off) // aligned byte offset leaves three low bits free
+			if more {
+				field |= 1
+			}
+			_ = ext.Set("frag", field)
+			_ = ext.Set("id", id)
+			f.Push(ext)
 		}
-		ip := origIP.Copy()
-		// IPv6 header's next header becomes Fragment (44).
-		_ = ip.Set("nh", IPv6ExtHdrFragment)
-		newPkt.Push(ip)
-
-		fragHdr := NewIPv6Fragment()
-		_ = fragHdr.Set("nh", innerNH)
-		_ = fragHdr.Set("res", uint8(0))
-		// frag field: offset(13 bits, in 8-byte units) << 3 | M flag (bit 0).
-		fragField := (uint16(off/8) << 3) & 0xFFF8
-		if more {
-			fragField |= 0x0001
-		}
-		_ = fragHdr.Set("frag", fragField)
-		_ = fragHdr.Set("id", fragID)
-		newPkt.Push(fragHdr)
-
-		newPkt.Push(NewRawWith(chunk))
-		result = append(result, newPkt)
+		result = append(result, f.Push(NewRawWith(payload[off:end:end])))
 	}
 	return result, nil
 }
-
-// layerIndex returns the index of the first layer matching proto, or -1.
-func layerIndex(pkt *packet.Packet, proto string) int {
-	for i, l := range pkt.Layers() {
-		if l.Proto() == proto {
-			return i
-		}
-	}
-	return -1
-}
-
-// errNoIP / errNoIPv6 are returned when the packet lacks the required network layer.
-var (
-	errNoIP   = &fragError{"Fragment: packet has no IP layer"}
-	errNoIPv6 = &fragError{"Fragment6: packet has no IPv6 layer"}
-)
-
-type fragError struct{ msg string }
-
-func (e *fragError) Error() string { return "layers: " + e.msg }

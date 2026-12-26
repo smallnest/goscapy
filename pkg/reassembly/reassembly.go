@@ -6,6 +6,7 @@ package reassembly
 
 import (
 	"net"
+	"slices"
 	"sync"
 	"time"
 
@@ -14,9 +15,9 @@ import (
 )
 
 const (
-	maxReassembledSize = 65535
-	defaultTimeout     = 30 * time.Second
-	defaultMaxGroups   = 1024
+	maxPayload       = 65535 - 20 // synthetic IPv4 header
+	defaultTimeout   = 30 * time.Second
+	defaultMaxGroups = 1024
 )
 
 // fragKey identifies a fragment group.
@@ -27,21 +28,37 @@ type fragKey struct {
 	proto uint8
 }
 
-// fragment represents a single IP fragment.
-type fragment struct {
-	offset uint32 // byte offset (fragment offset * 8)
-	length uint32
-	data   []byte
-	more   bool // MF flag
+type fragGroup struct {
+	data     []byte
+	coverage []byte // covered prefix length of each aligned 8-byte block
+	received int
+	hasLast  bool
+	lastSeen time.Time
 }
 
-// fragGroup holds all fragments for a given key.
-type fragGroup struct {
-	frags      []fragment
-	totalBytes uint32
-	lastSeen   time.Time
-	hasLast    bool   // received fragment with MF=0
-	finalEnd   uint32 // end offset of the last fragment (offset+length)
+// Fragment offsets are multiples of eight, so every write to a block
+// starts at its first byte. Count only newly covered bytes on overlap.
+func (g *fragGroup) add(start int, payload []byte) {
+	end := start + len(payload)
+	if end > len(g.data) {
+		if end > cap(g.data) {
+			buf := make([]byte, end, min(maxPayload, max(end, 2*cap(g.data))))
+			copy(buf, g.data)
+			g.data = buf
+		} else {
+			g.data = g.data[:end]
+		}
+		blocks := (end + 7) / 8
+		g.coverage = slices.Grow(g.coverage, blocks-len(g.coverage))[:blocks]
+	}
+	copy(g.data[start:], payload)
+	for i := start; i < end; i += 8 {
+		n := byte(min(8, end-i))
+		if old := g.coverage[i/8]; n > old {
+			g.received += int(n - old)
+			g.coverage[i/8] = n
+		}
+	}
 }
 
 // Reassembler reassembles IP fragments into complete packets.
@@ -51,15 +68,20 @@ type Reassembler struct {
 	timeout   time.Duration
 	maxGroups int
 	stopGC    chan struct{}
+	closeOnce sync.Once
 	gcDone    chan struct{}
 }
 
 // Option configures a Reassembler.
 type Option func(*Reassembler)
 
-// WithTimeout sets the fragment group expiration timeout.
+// WithTimeout sets the fragment group expiration timeout. Non-positive durations are ignored.
 func WithTimeout(d time.Duration) Option {
-	return func(r *Reassembler) { r.timeout = d }
+	return func(r *Reassembler) {
+		if d > 0 {
+			r.timeout = d
+		}
+	}
 }
 
 // WithMaxGroups sets the maximum number of concurrent fragment groups (DoS protection).
@@ -86,8 +108,19 @@ func New(opts ...Option) *Reassembler {
 
 // Close stops the background garbage collector.
 func (r *Reassembler) Close() {
-	close(r.stopGC)
+	r.closeOnce.Do(func() { close(r.stopGC) })
 	<-r.gcDone
+}
+
+func copyIPv4(dst *[4]byte, value any) bool {
+	var ip net.IP
+	switch v := value.(type) {
+	case string:
+		ip = net.ParseIP(v)
+	case net.IP:
+		ip = v
+	}
+	return copy(dst[:], ip.To4()) == 4
 }
 
 // Submit processes an IP packet. If the packet is not fragmented, it is
@@ -117,146 +150,69 @@ func (r *Reassembler) Submit(pkt *packet.Packet) *packet.Packet {
 	protoVal, _ := ipLayer.Get("proto")
 
 	var key fragKey
-	switch v := srcVal.(type) {
-	case net.IP:
-		copy(key.src[:], v.To4())
-	case string:
-		copy(key.src[:], net.ParseIP(v).To4())
+	// The IP build hook defaults an unset source to 0.0.0.0.
+	if v, ok := srcVal.(net.IP); srcVal == nil || ok && len(v) == 0 {
+		srcVal = net.IPv4zero
 	}
-	switch v := dstVal.(type) {
-	case net.IP:
-		copy(key.dst[:], v.To4())
-	case string:
-		copy(key.dst[:], net.ParseIP(v).To4())
+	if !copyIPv4(&key.src, srcVal) || !copyIPv4(&key.dst, dstVal) {
+		return nil
 	}
 	key.id, _ = idVal.(uint16)
 	key.proto, _ = protoVal.(uint8)
 
-	// Extract payload (bytes after IP header).
-	verihlVal, _ := ipLayer.Get("verihl")
-	verihl, _ := verihlVal.(uint8)
-	headerLen := int(verihl&0x0F) * 4
-	if headerLen < 20 {
-		headerLen = 20
-	}
-
-	raw, err := pkt.Build()
-	if err != nil || len(raw) < headerLen {
+	// Fragment creates IP/Raw, optionally preceded by link headers.
+	stack := pkt.Layers()
+	first := slices.Index(stack, ipLayer) + 1
+	if first >= len(stack) {
 		return nil
 	}
-	payload := raw[headerLen:]
-
-	f := fragment{
-		offset: uint32(offset) * 8, // convert to byte offset
-		length: uint32(len(payload)),
-		data:   make([]byte, len(payload)),
-		more:   moreFragments,
+	var payload []byte
+	if first == len(stack)-1 && stack[first].Proto() == "Raw" {
+		v, _ := stack[first].Get("load")
+		payload, _ = v.([]byte)
 	}
-	copy(f.data, payload)
-
+	if payload == nil {
+		var err error
+		payload, err = pkt.BuildFrom(first)
+		if err != nil {
+			return nil
+		}
+	}
+	if len(payload) == 0 {
+		return nil
+	}
+	start := int(offset) * 8
+	end := start + len(payload)
 	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	group, exists := r.groups[key]
-	if !exists {
+	group := r.groups[key]
+	// Once the final fragment arrives, the buffer length is fixed.
+	if end > maxPayload || group != nil && (group.hasLast && end > len(group.data) ||
+		!moreFragments && end < len(group.data)) {
+		delete(r.groups, key)
+		r.mu.Unlock()
+		return nil
+	}
+	if group == nil {
 		if len(r.groups) >= r.maxGroups {
-			return nil // DoS protection: drop
+			r.mu.Unlock()
+			return nil
 		}
 		group = &fragGroup{}
 		r.groups[key] = group
 	}
-
-	group.frags = append(group.frags, f)
-	group.totalBytes += uint32(f.length)
+	group.add(start, payload)
 	group.lastSeen = time.Now()
-
-	if !f.more {
-		group.hasLast = true
-		group.finalEnd = f.offset + f.length
-	}
-
-	// DoS protection: reject oversized reassembly.
-	if group.totalBytes > maxReassembledSize || group.finalEnd > maxReassembledSize {
-		delete(r.groups, key)
+	group.hasLast = group.hasLast || !moreFragments
+	if !group.hasLast || group.received != len(group.data) {
+		r.mu.Unlock()
 		return nil
 	}
-
-	// Check if reassembly is complete.
-	if !group.hasLast {
-		return nil
-	}
-
-	result := r.tryReassemble(key, group)
-	if result == nil {
-		return nil
-	}
-
 	delete(r.groups, key)
-	return r.buildReassembled(key, result)
+	r.mu.Unlock()
+	return r.buildReassembled(key, group.data)
 }
 
-// tryReassemble checks if all byte ranges [0, finalEnd) are covered.
-// Returns the reassembled payload or nil if gaps remain.
-func (r *Reassembler) tryReassemble(key fragKey, group *fragGroup) []byte {
-	totalLen := int(group.finalEnd)
-	if totalLen == 0 || totalLen > maxReassembledSize {
-		return nil
-	}
-
-	// Build a coverage bitmap to detect gaps and overlaps.
-	covered := make([]bool, totalLen)
-	buf := make([]byte, totalLen)
-
-	for _, f := range group.frags {
-		start := int(f.offset)
-		end := start + int(f.length)
-		if end > totalLen {
-			end = totalLen
-		}
-		copy(buf[start:end], f.data[:end-start])
-		for i := start; i < end; i++ {
-			covered[i] = true
-		}
-	}
-
-	// Check for gaps.
-	for i := range totalLen {
-		if !covered[i] {
-			return nil
-		}
-	}
-
-	return buf
-}
-
-// buildReassembled constructs an IP packet with the reassembled payload.
 func (r *Reassembler) buildReassembled(key fragKey, payload []byte) *packet.Packet {
-	startFn := func(b []byte) (string, error) {
-		switch key.proto {
-		case layers.IPProtoTCP:
-			return "TCP", nil
-		case layers.IPProtoUDP:
-			return "UDP", nil
-		case layers.IPProtoICMP:
-			return "ICMP", nil
-		default:
-			return "Raw", nil
-		}
-	}
-
-	upperPkt, err := packet.Dissect(payload, startFn)
-	if err != nil {
-		// Can't dissect upper layer — return IP + raw payload as single-layer packet.
-		ip := layers.NewIP()
-		_ = ip.Set("src", net.IP(key.src[:]).To4())
-		_ = ip.Set("dst", net.IP(key.dst[:]).To4())
-		_ = ip.Set("id", key.id)
-		_ = ip.Set("proto", key.proto)
-		_ = ip.Set("frag", uint16(0))
-		_ = ip.Set("len", uint16(20+len(payload)))
-		return packet.NewFrom(ip)
-	}
-
 	// Build a synthetic IP header for the reassembled packet.
 	ip := layers.NewIP()
 	_ = ip.Set("src", net.IP(key.src[:]).To4())
@@ -266,14 +222,26 @@ func (r *Reassembler) buildReassembled(key fragKey, payload []byte) *packet.Pack
 	_ = ip.Set("frag", uint16(0))
 	_ = ip.Set("len", uint16(20+len(payload)))
 
-	allLayers := append([]*packet.Layer{ip}, upperPkt.Layers()...)
-	return packet.NewFrom(allLayers...)
+	proto := "Raw"
+	switch key.proto {
+	case layers.IPProtoTCP:
+		proto = "TCP"
+	case layers.IPProtoUDP:
+		proto = "UDP"
+	case layers.IPProtoICMP:
+		proto = "ICMP"
+	}
+	upper, err := packet.DissectByProto(payload, proto)
+	if err != nil {
+		return packet.NewFrom(ip, layers.NewRawWith(payload))
+	}
+	return upper.Insert(ip)
 }
 
 // gc periodically removes expired fragment groups.
 func (r *Reassembler) gc() {
 	defer close(r.gcDone)
-	ticker := time.NewTicker(r.timeout / 2)
+	ticker := time.NewTicker(max(time.Nanosecond, r.timeout/2))
 	defer ticker.Stop()
 
 	for {

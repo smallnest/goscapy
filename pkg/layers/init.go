@@ -159,6 +159,16 @@ func init() {
 	packet.RegisterKeyField("Ethernet", "type")
 	// IP uses "proto" field to identify the upper layer.
 	packet.RegisterKeyField("IP", "proto")
+	// Transport headers and checksums can span fragments. Keep their bytes
+	// intact until the whole IPv4 payload has been reassembled.
+	packet.RegisterNextLayerFunc("IP", func(ip *packet.Layer, _ []byte) string {
+		v, _ := ip.Get("frag")
+		frag, _ := v.(uint16)
+		if frag&0x3fff != 0 { // MF or nonzero offset
+			return "Raw"
+		}
+		return ""
+	})
 
 	// Register next-layer mappings: Ethernet.type → upper protocol.
 	packet.RegisterNextLayer("Ethernet", 0x0800, "IP")
@@ -216,6 +226,14 @@ func init() {
 	packet.RegisterKeyField("IPv6 Hop-by-Hop", "nh")
 	packet.RegisterKeyField("IPv6 Routing", "nh")
 	packet.RegisterKeyField("IPv6 Fragment", "nh")
+	packet.RegisterNextLayerFunc("IPv6 Fragment", func(h *packet.Layer, _ []byte) string {
+		v, _ := h.Get("frag")
+		frag, _ := v.(uint16)
+		if IPv6FragmentOffset(frag) != 0 || IPv6FragmentMore(frag) {
+			return "Raw"
+		}
+		return ""
+	})
 	packet.RegisterKeyField("IPv6 DestOpts", "nh")
 
 	// ICMPv6 uses "type" for sub-type resolution (Echo, NDP, etc.).

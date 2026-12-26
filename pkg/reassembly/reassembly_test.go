@@ -1,6 +1,7 @@
 package reassembly
 
 import (
+	"bytes"
 	"net"
 	"testing"
 	"time"
@@ -268,5 +269,99 @@ func TestNoIPLayerPassthrough(t *testing.T) {
 	result := r.Submit(pkt)
 	if result == nil {
 		t.Fatal("expected non-IP packet to pass through")
+	}
+}
+
+func TestConflictingEnd(t *testing.T) {
+	r := New()
+	defer r.Close()
+	for _, offset := range []uint16{3, 1} {
+		if r.Submit(buildFragment("192.0.2.1", "192.0.2.2", 1, 253, offset, offset == 3, make([]byte, 8))) != nil {
+			t.Fatal("unexpected completion")
+		}
+	}
+	if r.Stats() != 0 {
+		t.Fatal("conflicting group retained")
+	}
+}
+
+func TestLinkLayerAndDuplicate(t *testing.T) {
+	r := New()
+	defer r.Close()
+	submit := func(off uint16, more bool, data []byte) *packet.Packet {
+		p := buildFragment("192.0.2.1", "192.0.2.2", 1, 253, off, more, data)
+		return r.Submit(p.Insert(layers.NewEthernet()))
+	}
+	data := []byte("abcdefgh")
+	for range 2 {
+		if submit(0, true, data) != nil {
+			t.Fatal("early completion")
+		}
+	}
+	data[0] = 'X'
+	if submit(2, false, []byte("xyz")) != nil {
+		t.Fatal("missing middle fragment")
+	}
+	got := submit(1, true, []byte("ijklmnop"))
+	if got == nil {
+		t.Fatal("missing result")
+	}
+	raw, err := got.BuildFrom(1)
+	if err != nil || string(raw) != "abcdefghijklmnopxyz" {
+		t.Fatalf("payload %q, %v", raw, err)
+	}
+}
+
+func TestGroupCoverage(t *testing.T) {
+	var g fragGroup
+	g.add(8, []byte("12345"))
+	g.add(0, []byte("abcdefghij"))
+	g.add(8, []byte("xy"))
+	if string(g.data) != "abcdefghxy345" || g.received != 13 {
+		t.Fatalf("got %q (%d covered)", g.data, g.received)
+	}
+}
+
+func TestCloseAndTimeout(t *testing.T) {
+	for _, d := range []time.Duration{-1, 0, 1} {
+		r := New(WithTimeout(d))
+		r.Close()
+		r.Close()
+	}
+}
+
+func TestFragmentWireRoundTrip(t *testing.T) {
+	ip := layers.NewIP()
+	_ = ip.Set("src", "192.0.2.1")
+	_ = ip.Set("dst", "192.0.2.2")
+	p := packet.NewFrom(ip, layers.NewUDP(), layers.NewRawWith([]byte("abcdefghijk")))
+	want, err := p.BuildFrom(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs, err := layers.Fragment(p, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := New()
+	defer r.Close()
+	var got *packet.Packet
+	for i := len(fs) - 1; i >= 0; i-- {
+		wire, err := fs[i].Build()
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, err := packet.DissectByProto(wire, "IP")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = r.Submit(f)
+	}
+	if got == nil || !got.HasLayer("UDP") {
+		t.Fatal("UDP packet missing")
+	}
+	raw, err := got.BuildFrom(1)
+	if err != nil || !bytes.Equal(raw, want) {
+		t.Fatalf("got %x, want %x, err %v", raw, want, err)
 	}
 }

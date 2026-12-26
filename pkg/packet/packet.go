@@ -183,55 +183,7 @@ func (p *Packet) Build() ([]byte, error) {
 // BuildFrom(0) is equivalent to Build().
 // BuildFrom(1) skips the lowest layer (e.g., build from IP onward, no Ethernet).
 func (p *Packet) BuildFrom(startIdx int) ([]byte, error) {
-	if startIdx < 0 || startIdx >= len(p.layers) {
-		return nil, fmt.Errorf("packet: BuildFrom index %d out of range [0, %d)", startIdx, len(p.layers))
-	}
-
-	p.Sync()
-	n := len(p.layers)
-
-	// Phase 1: Compute total wire size.
-	total := 0
-	for i := startIdx; i < n; i++ {
-		total += p.layers[i].WireSize()
-	}
-
-	buf := make([]byte, total)
-
-	// Phase 2: Serialize non-hooked layers bottom-to-top so upper bytes are available.
-	layerOff := make([]int, n+1)
-	off := 0
-	for i := startIdx; i < n; i++ {
-		layerOff[i] = off
-		sz := p.layers[i].WireSize()
-		if lookupBuildHook(p.layers[i].Proto()) == nil {
-			_, err := p.layers[i].SerializeInto(buf[off:])
-			if err != nil {
-				return nil, err
-			}
-		}
-		off += sz
-	}
-	layerOff[n] = off
-
-	// Phase 3: Run build hooks bottom-to-top, writing directly into reserved space.
-	for i := startIdx; i < n; i++ {
-		hook := lookupBuildHook(p.layers[i].Proto())
-		if hook == nil {
-			continue
-		}
-		layerSize := layerOff[i+1] - layerOff[i]
-		upper := buf[layerOff[i+1]:]
-		written, err := hook(p, i, upper, buf[layerOff[i]:layerOff[i+1]])
-		if err != nil {
-			return nil, fmt.Errorf("packet: build hook for %s: %w", p.layers[i].Proto(), err)
-		}
-		if written != layerSize {
-			return nil, fmt.Errorf("packet: build hook for %s wrote %d bytes, expected %d", p.layers[i].Proto(), written, layerSize)
-		}
-	}
-
-	return buf, nil
+	return p.buildFrom(startIdx, nil, false)
 }
 
 // BuildInto serializes the packet into the provided buffer.
@@ -243,37 +195,55 @@ func (p *Packet) BuildInto(buf []byte) ([]byte, error) {
 
 // BuildFromInto serializes the packet starting from the given layer index into buf.
 func (p *Packet) BuildFromInto(startIdx int, buf []byte) ([]byte, error) {
+	return p.buildFrom(startIdx, buf, true)
+}
+
+// buildFrom is the shared implementation for BuildFrom and BuildFromInto.
+// When reuseBuf is false, it allocates a right-sized buffer.
+func (p *Packet) buildFrom(startIdx int, buf []byte, reuseBuf bool) ([]byte, error) {
 	if startIdx < 0 || startIdx >= len(p.layers) {
-		return nil, fmt.Errorf("packet: BuildFromInto index %d out of range [0, %d)", startIdx, len(p.layers))
+		return nil, fmt.Errorf("packet: build index %d out of range [0, %d)", startIdx, len(p.layers))
 	}
 
 	p.Sync()
 	n := len(p.layers)
 
-	// Phase 1: Serialize non-hooked layers bottom-to-top.
+	// Phase 1: Compute layer offsets and total wire size.
 	layerOff := make([]int, n+1)
-	off := 0
+	total := 0
 	for i := startIdx; i < n; i++ {
-		layerOff[i] = off
-		sz := p.layers[i].WireSize()
+		layerOff[i] = total
+		total += p.layers[i].WireSize()
+	}
+	layerOff[n] = total
+
+	if reuseBuf {
+		if cap(buf) < total {
+			return nil, fmt.Errorf("packet: buffer capacity %d is smaller than required %d", cap(buf), total)
+		}
+		buf = buf[:total]
+	} else {
+		buf = make([]byte, total)
+	}
+
+	// Phase 2: Serialize non-hooked layers bottom-to-top so upper bytes are available.
+	for i := startIdx; i < n; i++ {
 		if lookupBuildHook(p.layers[i].Proto()) == nil {
-			_, err := p.layers[i].SerializeInto(buf[off:])
+			_, err := p.layers[i].SerializeInto(buf[layerOff[i]:layerOff[i+1]])
 			if err != nil {
 				return nil, err
 			}
 		}
-		off += sz
 	}
-	layerOff[n] = off
 
-	// Phase 2: Run build hooks bottom-to-top, writing into reserved space.
+	// Phase 3: Run build hooks bottom-to-top, writing into reserved space.
 	for i := startIdx; i < n; i++ {
 		hook := lookupBuildHook(p.layers[i].Proto())
 		if hook == nil {
 			continue
 		}
 		layerSize := layerOff[i+1] - layerOff[i]
-		upper := buf[layerOff[i+1]:]
+		upper := buf[layerOff[i+1]:total]
 		written, err := hook(p, i, upper, buf[layerOff[i]:layerOff[i+1]])
 		if err != nil {
 			return nil, fmt.Errorf("packet: build hook for %s: %w", p.layers[i].Proto(), err)
@@ -283,5 +253,5 @@ func (p *Packet) BuildFromInto(startIdx int, buf []byte) ([]byte, error) {
 		}
 	}
 
-	return buf[:off], nil
+	return buf, nil
 }
