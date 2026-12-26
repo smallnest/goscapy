@@ -339,7 +339,7 @@ func ParseRadioTapData(data []byte, present uint32) map[string]any {
 func radiotapBuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []byte) (int, error) {
 	layer := pkt.Layers()[layerIdx]
 	totalLen := 8 + len(upperBytes)
-	_ = layer.Set("len", uint16(totalLen))
+	_ = layer.SetUint("len", uint64(uint16(totalLen)))
 	return layer.SerializeInto(buf)
 }
 

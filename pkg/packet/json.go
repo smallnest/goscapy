@@ -54,12 +54,13 @@ func (p *Packet) JSON() PacketJSON {
 // and a map of active field names to JSON-friendly values.
 func (l *Layer) JSON() LayerJSON {
 	lj := LayerJSON{Proto: l.proto, Fields: make(map[string]any)}
+	l = l.current()
 	for _, f := range l.fields {
 		if cf, ok := f.(*fields.ConditionalField); ok && !cf.Active(l.values) {
 			continue
 		}
 		name := f.Name()
-		val, exists := l.values[name]
+		val, exists := l.lookup(name)
 		if !exists {
 			continue
 		}

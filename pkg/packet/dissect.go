@@ -37,10 +37,23 @@ type nextRule struct {
 	targets map[uint64]string
 }
 
+type protoSpec struct {
+	proto          string
+	nextRules      []nextRule
+	bindings       map[string][]BindingRule
+	headerSizeFn   HeaderSizeFunc
+	payloadMatcher func([]byte) bool
+	tunnelPayload  string
+	hasTunnel      bool
+	postParseHook  PostParseHook
+	nextLayerFn    NextLayerFunc
+}
+
 type dissectReg struct {
 	payloadMatchers map[string]func([]byte) bool
 	factories       map[string]LayerFactory
 	nextLayer       map[string][]nextRule     // in field registration order
+	specs           map[string]*protoSpec     // per-protocol lookup avoiding repeated registry maps
 	headerSizeFn    map[string]HeaderSizeFunc // proto → function to compute variable header size
 	dissectors      map[string]DissectorFunc  // proto → function to identify this protocol from raw bytes
 	tunnelPayload   map[string]string         // proto → inner proto for tunnel-encapsulated payloads
@@ -55,6 +68,7 @@ var dissectRegistry = dissectReg{
 	payloadMatchers: make(map[string]func([]byte) bool),
 	factories:       make(map[string]LayerFactory),
 	nextLayer:       make(map[string][]nextRule),
+	specs:           make(map[string]*protoSpec),
 	headerSizeFn:    make(map[string]HeaderSizeFunc),
 	dissectors:      make(map[string]DissectorFunc),
 	tunnelPayload:   make(map[string]string),
@@ -62,9 +76,28 @@ var dissectRegistry = dissectReg{
 	nextLayerFns:    make(map[string]NextLayerFunc),
 }
 
+func specFor(proto string) *protoSpec {
+	spec := dissectRegistry.specs[proto]
+	if spec == nil {
+		spec = &protoSpec{proto: proto}
+		dissectRegistry.specs[proto] = spec
+	}
+	return spec
+}
+
 // RegisterLayer registers a layer factory for the given protocol name.
 func RegisterLayer(proto string, factory LayerFactory) {
-	dissectRegistry.factories[proto] = factory
+	spec := specFor(proto)
+	dissectRegistry.factories[proto] = func() *Layer {
+		layer := factory()
+		if layer != nil && layer.compact != nil {
+			layout := layer.compact.layout
+			if layout.proto == proto {
+				layout.spec.Store(spec)
+			}
+		}
+		return layer
+	}
 }
 
 // RegisterNextLayer registers a mapping from a key field value to the next
@@ -80,15 +113,18 @@ func RegisterKeyField(proto, fieldName string) {
 
 // RegisterNextLayer may run before RegisterKeyField.
 func primaryRule(proto string) *nextRule {
-	if len(dissectRegistry.nextLayer[proto]) == 0 {
-		dissectRegistry.nextLayer[proto] = []nextRule{{targets: make(map[uint64]string)}}
+	spec := specFor(proto)
+	if len(spec.nextRules) == 0 {
+		spec.nextRules = []nextRule{{targets: make(map[uint64]string)}}
 	}
-	return &dissectRegistry.nextLayer[proto][0]
+	dissectRegistry.nextLayer[proto] = spec.nextRules
+	return &spec.nextRules[0]
 }
 
 // RegisterHeaderSizeFunc registers a function that computes the actual wire
 // header size for a protocol layer after its fields have been parsed.
 func RegisterHeaderSizeFunc(proto string, fn HeaderSizeFunc) {
+	specFor(proto).headerSizeFn = fn
 	dissectRegistry.headerSizeFn[proto] = fn
 }
 
@@ -102,6 +138,7 @@ func RegisterDissector(proto string, fn DissectorFunc) {
 // A failed match leaves the bytes as Raw. Explicit DissectByProto calls
 // still parse the requested layer. Register matchers during init only.
 func RegisterPayloadMatcher(proto string, match func([]byte) bool) {
+	specFor(proto).payloadMatcher = match
 	dissectRegistry.payloadMatchers[proto] = match
 }
 
@@ -114,18 +151,20 @@ func RegisterPayloadMatcher(proto string, match func([]byte) bool) {
 //	RegisterHeuristic("UDP", "dport", uint16(53), "DNS")
 //	RegisterHeuristic("Ethernet", "type", uint16(0x86DD), "IPv6")
 func RegisterHeuristic(lowerProto, field string, value any, nextProto string) {
+	spec := specFor(lowerProto)
 	primary := primaryRule(lowerProto)
 	if primary.field == "" {
 		primary.field = field
 	}
-	rules := dissectRegistry.nextLayer[lowerProto]
-	for _, rule := range rules {
-		if rule.field == field {
-			rule.targets[toUint64(value)] = nextProto
+	for i := range spec.nextRules {
+		if spec.nextRules[i].field == field {
+			spec.nextRules[i].targets[toUint64(value)] = nextProto
+			dissectRegistry.nextLayer[lowerProto] = spec.nextRules
 			return
 		}
 	}
-	dissectRegistry.nextLayer[lowerProto] = append(rules, nextRule{field, map[uint64]string{toUint64(value): nextProto}})
+	spec.nextRules = append(spec.nextRules, nextRule{field, map[uint64]string{toUint64(value): nextProto}})
+	dissectRegistry.nextLayer[lowerProto] = spec.nextRules
 }
 
 // RegisterPostParseHook registers a hook called after a layer's fixed fields
@@ -133,6 +172,7 @@ func RegisterHeuristic(lowerProto, field string, value any, nextProto string) {
 // "extra" header bytes (e.g., TCP options, IP options) that fall between
 // the fixed field boundary and the full header size.
 func RegisterPostParseHook(proto string, hook PostParseHook) {
+	specFor(proto).postParseHook = hook
 	dissectRegistry.postParseHooks[proto] = hook
 }
 
@@ -141,6 +181,7 @@ func RegisterPostParseHook(proto string, hook PostParseHook) {
 // protocols (such as MPLS) whose next layer must be inferred from the payload
 // rather than a single header field.
 func RegisterNextLayerFunc(proto string, fn NextLayerFunc) {
+	specFor(proto).nextLayerFn = fn
 	dissectRegistry.nextLayerFns[proto] = fn
 }
 
@@ -149,6 +190,9 @@ func RegisterNextLayerFunc(proto string, fn NextLayerFunc) {
 // parsed, the remaining bytes are recursively dissected starting from
 // innerProto.
 func RegisterTunnelPayload(proto, innerProto string) {
+	spec := specFor(proto)
+	spec.tunnelPayload = innerProto
+	spec.hasTunnel = true
 	dissectRegistry.tunnelPayload[proto] = innerProto
 }
 
@@ -194,7 +238,15 @@ func dissect(raw []byte, firstProto string, depth int) (*Packet, error) {
 		return nil, fmt.Errorf("packet: Dissect: max tunnel depth %d exceeded", maxTunnelDepth)
 	}
 
-	pkt := &Packet{layers: make([]*Layer, 0, 4)}
+	// Keep the common four-layer stack in the packet allocation.
+	stack := new(struct {
+		Packet
+		initial   [4]*Layer
+		addresses [4]decodedAddress
+	})
+	pkt := &stack.Packet
+	pkt.layers = stack.initial[:0]
+	addresses := addressBuffer(stack.addresses[:])
 	remaining := raw
 	currentProto := firstProto
 
@@ -205,7 +257,8 @@ func dissect(raw []byte, firstProto string, depth int) (*Packet, error) {
 		}
 
 		layer := factory()
-		consumed, err := layer.ParseFields(remaining)
+		spec := layerSpec(layer, currentProto)
+		consumed, err := layer.parseFields(remaining, &addresses)
 		if err != nil {
 			// A port is only a hint. A partial application record is still
 			// valid transport payload and must survive offline capture.
@@ -216,8 +269,8 @@ func dissect(raw []byte, firstProto string, depth int) (*Packet, error) {
 		}
 
 		actualHeaderSize := consumed
-		if sizeFn, hasFn := dissectRegistry.headerSizeFn[currentProto]; hasFn {
-			if hs := sizeFn(layer); hs < consumed {
+		if spec != nil && spec.headerSizeFn != nil {
+			if hs := spec.headerSizeFn(layer); hs < consumed {
 				return nil, fmt.Errorf("packet: Dissect: layer %s declares %d bytes, parsed %d", currentProto, hs, consumed)
 			} else if hs > 0 {
 				actualHeaderSize = hs
@@ -232,9 +285,9 @@ func dissect(raw []byte, firstProto string, depth int) (*Packet, error) {
 				currentProto, actualHeaderSize, len(remaining))
 		}
 
-		if hook, hasHook := dissectRegistry.postParseHooks[currentProto]; hasHook {
+		if spec != nil && spec.postParseHook != nil {
 			if actualHeaderSize > consumed {
-				if err := hook(layer, remaining[consumed:actualHeaderSize]); err != nil {
+				if err := spec.postParseHook(layer, remaining[consumed:actualHeaderSize]); err != nil {
 					return nil, fmt.Errorf("packet: Dissect: layer %s post-parse: %w", currentProto, err)
 				}
 			}
@@ -244,11 +297,11 @@ func dissect(raw []byte, firstProto string, depth int) (*Packet, error) {
 		remaining = remaining[actualHeaderSize:]
 
 		// Check if this is a tunnel protocol — if so, recursively dissect the payload.
-		if innerProto, isTunnel := dissectRegistry.tunnelPayload[currentProto]; isTunnel {
+		if spec != nil && spec.hasTunnel {
 			if len(remaining) == 0 {
 				break
 			}
-			innerPkt, err := dissect(remaining, innerProto, depth+1)
+			innerPkt, err := dissect(remaining, spec.tunnelPayload, depth+1)
 			if err != nil {
 				return nil, fmt.Errorf("packet: Dissect: tunnel %s: %w", currentProto, err)
 			}
@@ -265,14 +318,14 @@ func dissect(raw []byte, firstProto string, depth int) (*Packet, error) {
 		}
 
 		// Resolve next layer via custom func, then key field or heuristics.
-		if fn, ok := dissectRegistry.nextLayerFns[currentProto]; ok {
-			if next := fn(layer, remaining); next != "" {
+		if spec != nil && spec.nextLayerFn != nil {
+			if next := spec.nextLayerFn(layer, remaining); next != "" {
 				currentProto = next
 				continue
 			}
 		}
-		currentProto = resolveNextLayer(currentProto, layer)
-		if match := dissectRegistry.payloadMatchers[currentProto]; match != nil && !match(remaining) {
+		currentProto = resolveNextLayerSpec(spec, layer)
+		if nextSpec := dissectRegistry.specs[currentProto]; nextSpec != nil && nextSpec.payloadMatcher != nil && !nextSpec.payloadMatcher(remaining) {
 			break
 		}
 	}
@@ -286,12 +339,30 @@ func dissect(raw []byte, firstProto string, depth int) (*Packet, error) {
 	return pkt, nil
 }
 
+func layerSpec(layer *Layer, proto string) *protoSpec {
+	if layer != nil && layer.compact != nil {
+		if layer.compact.layout.proto == proto {
+			if spec := layer.compact.layout.spec.Load(); spec != nil {
+				return spec
+			}
+		}
+	}
+	return dissectRegistry.specs[proto]
+}
+
 // resolveNextLayer determines the next upper-layer protocol based on the
 // current layer's key field value.
 func resolveNextLayer(proto string, layer *Layer) string {
-	for _, rule := range dissectRegistry.nextLayer[proto] {
-		if val, ok := layer.values[rule.field]; ok {
-			if next, found := rule.targets[toUint64(val)]; found {
+	return resolveNextLayerSpec(dissectRegistry.specs[proto], layer)
+}
+
+func resolveNextLayerSpec(spec *protoSpec, layer *Layer) string {
+	if spec == nil {
+		return ""
+	}
+	for _, rule := range spec.nextRules {
+		if val, ok := layer.lookupUint(rule.field); ok {
+			if next, found := rule.targets[val]; found {
 				return next
 			}
 		}

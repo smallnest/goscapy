@@ -65,7 +65,7 @@ func GTPHasExtensions(flags uint8) bool { return flags&0x07 != 0 }
 // mandatory 8-byte header) from the upper-layer payload.
 func gtpBuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []byte) (int, error) {
 	layer := pkt.Layers()[layerIdx]
-	_ = layer.Set("len", uint16(len(upperBytes)))
+	_ = layer.SetUint("len", uint64(uint16(len(upperBytes))))
 	return layer.SerializeInto(buf)
 }
 

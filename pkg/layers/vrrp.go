@@ -65,7 +65,7 @@ func VRRPType(verType uint8) uint8 { return verType & 0x0F }
 func vrrpBuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []byte) (int, error) {
 	layer := pkt.Layers()[layerIdx]
 
-	_ = layer.Set("chksum", uint16(0))
+	_ = layer.SetUint("chksum", 0)
 	n, err := layer.SerializeInto(buf)
 	if err != nil {
 		return 0, err
@@ -75,7 +75,7 @@ func vrrpBuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []by
 	sum += checksumSum(upperBytes)
 	csum := foldChecksum(sum)
 
-	_ = layer.Set("chksum", csum)
+	_ = layer.SetUint("chksum", uint64(csum))
 	buf[6] = byte(csum >> 8)
 	buf[7] = byte(csum)
 	return n, nil

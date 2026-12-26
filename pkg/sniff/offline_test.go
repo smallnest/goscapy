@@ -271,3 +271,48 @@ func BenchmarkOfflineFile(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkOfflineReject(b *testing.B) {
+	data := makeCapture(b, 256).Bytes()
+	cfg := sniff.OfflineConfig{FilterExpr: "udp"}
+	b.ReportAllocs()
+	for b.Loop() {
+		r := bytes.NewReader(data)
+		err := sniff.SniffOfflineReader(r, cfg, func(*packet.Packet) bool { b.Fatal("unexpected match"); return false })
+		if err != nil || r.Len() != 0 {
+			b.Fatal(err, r.Len())
+		}
+	}
+}
+
+func TestOfflineRetainedPayload(t *testing.T) {
+	var buf bytes.Buffer
+	w, err := pcap.NewWriter(&buf, pcap.LinkTypeEthernet, 65535)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []byte{1, 2, 3} {
+		frame := make([]byte, 18)
+		frame[12] = 0x88
+		frame[13] = 0xb5
+		frame[14] = v
+		if err := w.WritePacket(frame, time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var packets []*packet.Packet
+	err = sniff.SniffOfflineReader(&buf, sniff.OfflineConfig{}, func(p *packet.Packet) bool { packets = append(packets, p); return true })
+	if err != nil || len(packets) != 3 {
+		t.Fatal(err, len(packets))
+	}
+	for i, p := range packets {
+		raw := p.GetLayer("Raw")
+		if raw == nil {
+			t.Fatal("missing payload")
+		}
+		v, err := raw.Get("load")
+		if err != nil || !bytes.Equal(v.([]byte), []byte{byte(i + 1), 0, 0, 0}) {
+			t.Fatal(i, v, err)
+		}
+	}
+}

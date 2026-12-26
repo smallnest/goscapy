@@ -2,7 +2,6 @@ package layers
 
 import (
 	"encoding/binary"
-	"math/bits"
 	"net"
 )
 
@@ -13,16 +12,18 @@ func Checksum(b []byte) uint16 {
 	return foldChecksum(checksumSum(b))
 }
 
-// Sum four network-order words at a time with end-around carry. Folding
-// after the loop keeps large inputs from overflowing a 32-bit accumulator.
+// Sum network-order 32-bit words into a 64-bit accumulator, then fold once.
+// Packet-sized inputs cannot overflow the accumulator.
 func checksumSum(b []byte) uint64 {
 	var sum uint64
 	for len(b) >= 8 {
-		next, carry := bits.Add64(sum, binary.BigEndian.Uint64(b), 0)
-		sum = next + carry
+		sum += uint64(binary.BigEndian.Uint32(b)) + uint64(binary.BigEndian.Uint32(b[4:]))
 		b = b[8:]
 	}
-	sum = uint64(uint32(sum)) + sum>>32
+	if len(b) >= 4 {
+		sum += uint64(binary.BigEndian.Uint32(b))
+		b = b[4:]
+	}
 	for len(b) >= 2 {
 		sum += uint64(binary.BigEndian.Uint16(b))
 		b = b[2:]

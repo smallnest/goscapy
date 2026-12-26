@@ -15,22 +15,26 @@ const (
 
 // NewICMP creates an ICMP message layer. Default: Echo Request (type=8, code=0).
 func NewICMP() *packet.Layer {
-	return packet.NewLayer("ICMP", []fields.Field{
+	return makeICMPLayer()
+}
+
+var makeICMPLayer = packet.NewLayerFactory("ICMP", func() []fields.Field {
+	return []fields.Field{
 		fields.NewByteField("type", ICMPEchoRequest),
 		fields.NewByteField("code", 0),
 		fields.NewShortField("chksum", 0), // auto-computed during Build
 		fields.NewShortField("id", 0),
 		fields.NewShortField("seq", 0),
-	})
-}
+	}
+})
 
 // NewICMPEcho creates an ICMP Echo Request message with the given id and seq.
 func NewICMPEcho(id, seq uint16) *packet.Layer {
 	l := NewICMP()
 	_ = l.Set("type", ICMPEchoRequest)
 	_ = l.Set("code", uint8(0))
-	_ = l.Set("id", id)
-	_ = l.Set("seq", seq)
+	_ = l.SetUint("id", uint64(id))
+	_ = l.SetUint("seq", uint64(seq))
 	return l
 }
 
@@ -41,7 +45,7 @@ func icmpBuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []by
 	layer := pkt.Layers()[layerIdx]
 
 	// Serialize header with zero checksum into buf.
-	_ = layer.Set("chksum", uint16(0))
+	_ = layer.SetUint("chksum", 0)
 	n, err := layer.SerializeInto(buf)
 	if err != nil {
 		return 0, err
@@ -52,7 +56,7 @@ func icmpBuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []by
 	sum += checksumSum(upperBytes)
 	csum := foldChecksum(sum)
 
-	_ = layer.Set("chksum", csum)
+	_ = layer.SetUint("chksum", uint64(csum))
 	buf[2] = byte(csum >> 8)
 	buf[3] = byte(csum)
 	return n, nil

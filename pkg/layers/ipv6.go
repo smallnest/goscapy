@@ -26,15 +26,19 @@ const (
 // NewIPv6 creates an IPv6 header layer with sensible defaults.
 // Defaults: version=6, hop limit=64, zero traffic class and flow label.
 func NewIPv6() *packet.Layer {
-	return packet.NewLayer("IPv6", []fields.Field{
+	return makeIPv6Layer()
+}
+
+var makeIPv6Layer = packet.NewLayerFactory("IPv6", func() []fields.Field {
+	return []fields.Field{
 		fields.NewIntField("ver_tc_fl", 0x60000000), // version=6, tc=0, fl=0
 		fields.NewShortField("plen", 0),
 		fields.NewByteField("nh", 0),
 		fields.NewByteField("hlim", 64),
 		fields.NewIPv6Field("src", nil),
 		fields.NewIPv6Field("dst", nil),
-	})
-}
+	}
+})
 
 // IPv6Version extracts the version field (upper 4 bits, always 6).
 func IPv6Version(verTCFL uint32) uint8 { return uint8(verTCFL >> 28) }
@@ -62,7 +66,7 @@ func ipv6BuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []by
 		_ = layer.Set("src", "::")
 	}
 
-	_ = layer.Set("plen", uint16(len(upperBytes)))
+	_ = layer.SetUint("plen", uint64(uint16(len(upperBytes))))
 	return layer.SerializeInto(buf)
 }
 

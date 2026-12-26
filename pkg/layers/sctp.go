@@ -62,7 +62,7 @@ func sctpBuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []by
 	layer := pkt.Layers()[layerIdx]
 
 	// Serialize header with zero checksum into buf.
-	_ = layer.Set("chksum", uint32(0))
+	_ = layer.SetUint("chksum", 0)
 	n, err := layer.SerializeInto(buf)
 	if err != nil {
 		return 0, err
@@ -72,7 +72,7 @@ func sctpBuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []by
 	crc := crc32.Update(0, sctpCRC32C, buf[:n])
 	crc = crc32.Update(crc, sctpCRC32C, upperBytes)
 
-	_ = layer.Set("chksum", crc)
+	_ = layer.SetUint("chksum", uint64(crc))
 	// SCTP stores the CRC32c in the checksum field in little-endian byte order.
 	buf[8] = byte(crc)
 	buf[9] = byte(crc >> 8)

@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"net/netip"
 )
 
 // PackInto writes the serialized value directly into buf starting at offset 0.
@@ -196,6 +197,9 @@ func (f *MACField) PackInto(buf []byte, val any) (int, error) {
 	if err := validateSize(f.name, buf, 6); err != nil {
 		return 0, err
 	}
+	if s, ok := val.(string); ok && parseMAC6(buf, s) {
+		return 6, nil
+	}
 	mac, err := macBytes(f.name, val)
 	if err != nil {
 		return 0, err
@@ -204,31 +208,116 @@ func (f *MACField) PackInto(buf []byte, val any) (int, error) {
 	return 6, nil
 }
 
+func hexNibble(c byte) (byte, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0', true
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10, true
+	case c >= 'A' && c <= 'F':
+		return c - 'A' + 10, true
+	default:
+		return 0, false
+	}
+}
+
+func parseMACByte(s string, i int) (byte, bool) {
+	hi, ok := hexNibble(s[i])
+	if !ok {
+		return 0, false
+	}
+	lo, ok := hexNibble(s[i+1])
+	if !ok {
+		return 0, false
+	}
+	return hi<<4 | lo, true
+}
+
+// parseMAC6 handles the common six-byte MAC string forms without allocating.
+// Other inputs fall back to net.ParseMAC to preserve its exact error behavior.
+func parseMAC6(buf []byte, s string) bool {
+	var offsets [6]int
+	switch len(s) {
+	case 12:
+		for i := range 6 {
+			offsets[i] = i * 2
+		}
+	case 17:
+		sep := s[2]
+		if sep != ':' && sep != '-' {
+			return false
+		}
+		for i := range 5 {
+			if s[i*3+2] != sep {
+				return false
+			}
+		}
+		for i := range 6 {
+			offsets[i] = i * 3
+		}
+	case 14:
+		if s[4] != '.' || s[9] != '.' {
+			return false
+		}
+		offsets = [6]int{0, 2, 5, 7, 10, 12}
+	default:
+		return false
+	}
+	var parsed [6]byte
+	for i := range 6 {
+		b, ok := parseMACByte(s, offsets[i])
+		if !ok {
+			return false
+		}
+		parsed[i] = b
+	}
+	copy(buf, parsed[:])
+	return true
+}
+
 // Keep parsed addresses local when packing directly into a wire buffer.
 func packIP(buf []byte, name string, val any, size int) (int, error) {
 	if err := validateSize(name, buf, size); err != nil {
 		return 0, err
 	}
-	var ip net.IP
 	switch v := val.(type) {
 	case net.IP:
-		ip = v
+		if size == net.IPv4len {
+			if ip := v.To4(); ip != nil {
+				copy(buf, ip)
+				return size, nil
+			}
+		} else if len(v) == net.IPv4len {
+			// Match net.IP.To16 without allocating for four-byte addresses.
+			clear(buf[:10])
+			buf[10], buf[11] = 0xff, 0xff
+			copy(buf[12:], v)
+			return size, nil
+		} else if ip := v.To16(); ip != nil {
+			copy(buf, ip)
+			return size, nil
+		}
 	case string:
-		ip = net.ParseIP(v)
+		addr, err := netip.ParseAddr(v)
+		if err == nil && addr.Zone() == "" {
+			if size == net.IPv4len && (addr.Is4() || addr.Is4In6()) {
+				ip := addr.As4()
+				copy(buf, ip[:])
+				return size, nil
+			}
+			if size == net.IPv6len {
+				ip := addr.As16()
+				copy(buf, ip[:])
+				return size, nil
+			}
+		}
 	case []byte:
 		if size == net.IPv6len && len(v) == size {
-			ip = v
+			copy(buf, v)
+			return size, nil
 		}
 	}
-	if size == net.IPv4len {
-		ip = ip.To4()
-	} else {
-		ip = ip.To16()
-	}
-	if ip == nil {
-		return 0, fmt.Errorf("fields: %s invalid %d-byte IP address %v", name, size, val)
-	}
-	return copy(buf, ip), nil
+	return 0, fmt.Errorf("fields: %s invalid %d-byte IP address %v", name, size, val)
 }
 
 func (f *IPField) PackInto(buf []byte, val any) (int, error) {

@@ -11,9 +11,10 @@ import (
 // Layer represents a single protocol layer within a network packet.
 // It holds the protocol's field definitions and the runtime values for each field.
 type Layer struct {
-	proto  string
-	fields []fields.Field
-	values map[string]any
+	proto   string
+	fields  []fields.Field
+	values  map[string]any
+	compact *compactLayer
 }
 
 // NewLayer creates a layer for the given protocol name and field list.
@@ -37,11 +38,11 @@ func NewLayer(proto string, fds []fields.Field) *Layer {
 func (l *Layer) Proto() string { return l.proto }
 
 // Fields returns the layer's field definitions in order.
-func (l *Layer) Fields() []fields.Field { return l.fields }
+func (l *Layer) Fields() []fields.Field { return l.expose().fields }
 
 // Get returns the value of a field by name.
 func (l *Layer) Get(name string) (any, error) {
-	v, ok := l.values[name]
+	v, ok := l.lookup(name)
 	if !ok {
 		return nil, fmt.Errorf("packet: layer %s has no field %q", l.proto, name)
 	}
@@ -50,6 +51,14 @@ func (l *Layer) Get(name string) (any, error) {
 
 // Set sets the value of a field by name.
 func (l *Layer) Set(name string, val any) error {
+	l = l.writable()
+	if c := l.compact; c != nil {
+		if i, ok := c.index[name]; ok {
+			l.setCompactField(i, val)
+			return nil
+		}
+		return fmt.Errorf("packet: layer %s has no field %q", l.proto, name)
+	}
 	if _, ok := l.values[name]; !ok {
 		// Allow setting on fields that exist in definitions but weren't
 		// pre-populated (ConditionalField that was initially inactive).
@@ -61,37 +70,87 @@ func (l *Layer) Set(name string, val any) error {
 	return nil
 }
 
+// SetUint sets an unsigned numeric field without boxing the value.
+// It returns an error for non-numeric fields, signed fields, or values that
+// do not fit the field's wire width.
+func (l *Layer) SetUint(name string, value uint64) error {
+	l = l.writable()
+	if c := l.compact; c != nil {
+		i, ok := c.index[name]
+		if !ok {
+			return fmt.Errorf("packet: layer %s has no field %q", l.proto, name)
+		}
+		ni := c.numIdx[i]
+		if ni < 0 || c.numKinds[ni] == numInt32 {
+			return fmt.Errorf("packet: layer %s field %q is not an unsigned numeric field", l.proto, name)
+		}
+		kind := c.numKinds[ni]
+		if !fitsUint(kind, value) {
+			return fmt.Errorf("packet: layer %s field %q value %d overflows %d bits", l.proto, name, value, numericWireSize(kind)*8)
+		}
+		c.nums[ni] = value
+		if c.values != nil {
+			delete(c.values, name)
+		}
+		return nil
+	}
+	idx := l.FieldIndex(name)
+	if idx < 0 {
+		return fmt.Errorf("packet: layer %s has no field %q", l.proto, name)
+	}
+	kind := numericKind(l.fields[idx])
+	if kind == numNone || kind == numInt32 {
+		return fmt.Errorf("packet: layer %s field %q is not an unsigned numeric field", l.proto, name)
+	}
+	if !fitsUint(kind, value) {
+		return fmt.Errorf("packet: layer %s field %q value %d overflows %d bits", l.proto, name, value, numericWireSize(kind)*8)
+	}
+	l.values[name] = numberValue(kind, value)
+	return nil
+}
+
 // GetField returns the value of a field by its index in the fields list.
 func (l *Layer) GetField(idx int) (any, error) {
+	l = l.current()
 	if idx < 0 || idx >= len(l.fields) {
 		return nil, fmt.Errorf("packet: field index %d out of range [0, %d)", idx, len(l.fields))
 	}
-	name := l.fields[idx].Name()
-	return l.values[name], nil
+	v, _ := l.compactValueAt(idx)
+	return v, nil
 }
 
 // SetField sets a field's value by its index in the fields list.
 func (l *Layer) SetField(idx int, val any) error {
+	l = l.writable()
 	if idx < 0 || idx >= len(l.fields) {
 		return fmt.Errorf("packet: field index %d out of range [0, %d)", idx, len(l.fields))
 	}
-	name := l.fields[idx].Name()
-	return l.Set(name, val)
+	if c := l.compact; c != nil {
+		l.setCompactField(idx, val)
+		return nil
+	}
+	return l.Set(l.fields[idx].Name(), val)
 }
 
 // Values returns a copy of the current field values.
 func (l *Layer) Values() map[string]any {
+	l = l.current()
+	if l.compact != nil {
+		return l.compact.snapshot()
+	}
 	return maps.Clone(l.values)
 }
 
 // Copy duplicates the field map. Definitions and reference-valued fields
 // (such as payload slices) are shared.
 func (l *Layer) Copy() *Layer {
+	l = l.expose()
 	return &Layer{proto: l.proto, fields: l.fields, values: l.Values()}
 }
 
 // FindField finds a field definition by name, returning nil if not found.
 func (l *Layer) FindField(name string) fields.Field {
+	l = l.expose()
 	for _, f := range l.fields {
 		if f.Name() == name {
 			return f
@@ -102,6 +161,7 @@ func (l *Layer) FindField(name string) fields.Field {
 
 // FieldIndex returns the index of a field by name, or -1 if not found.
 func (l *Layer) FieldIndex(name string) int {
+	l = l.current()
 	for i, f := range l.fields {
 		if f.Name() == name {
 			return i
@@ -124,11 +184,55 @@ func (l *Layer) Over(upper *Layer) *Packet {
 // is evaluated after earlier fields have been parsed.
 // Returns the total number of bytes consumed.
 func (l *Layer) ParseFields(data []byte) (int, error) {
+	return l.parseFields(data, nil)
+}
+
+func (l *Layer) parseFields(data []byte, addresses *addressBuffer) (int, error) {
+	l = l.writable()
 	if len(data) == 0 {
 		return 0, nil
 	}
 
 	offset := 0
+	if c := l.compact; c != nil {
+		for i, f := range l.fields {
+			if c.addressSizes != nil && addresses != nil {
+				if n := c.addressSizes[i]; n > 0 && n <= len(data)-offset {
+					c.objs[c.objIdx[i]] = addresses.take(data[offset : offset+n])
+					if c.values != nil {
+						delete(c.values, f.Name())
+					}
+					offset += n
+					continue
+				}
+			}
+			if ni := c.numIdx[i]; ni >= 0 {
+				bits, consumed, err := parseNumeric(f, c.numKinds[ni], data[offset:])
+				if err != nil {
+					return offset, fmt.Errorf("packet: layer %s field %s: %w", l.proto, f.Name(), err)
+				}
+				c.nums[ni] = bits
+				if c.values != nil {
+					delete(c.values, f.Name())
+				}
+				offset += consumed
+				continue
+			}
+			val, consumed, err := f.Unpack(data[offset:])
+			if err != nil {
+				return offset, fmt.Errorf("packet: layer %s field %s: %w", l.proto, f.Name(), err)
+			}
+			if consumed < 0 || consumed > len(data)-offset {
+				return offset, fmt.Errorf("packet: %s.%s consumed invalid length %d", l.proto, f.Name(), consumed)
+			}
+			c.objs[c.objIdx[i]] = val
+			if c.values != nil {
+				delete(c.values, f.Name())
+			}
+			offset += consumed
+		}
+		return offset, nil
+	}
 	for _, f := range l.fields {
 		// Handle conditional fields: check if active given values parsed so far.
 		if cf, ok := f.(*fields.ConditionalField); ok {
@@ -165,47 +269,134 @@ func (l *Layer) SerializeFields() ([]byte, error) {
 // SerializeInto packs all active fields directly into the provided buffer.
 // Returns the number of bytes written. Use WireSize to size the buffer.
 func (l *Layer) SerializeInto(buf []byte) (int, error) {
+	l = l.current()
+	var c *compactLayer
+	if l.compact != nil {
+		c = l.compact
+	}
 	offset := 0
-	for _, f := range l.fields {
+	if c != nil && c.values == nil {
+		for i, f := range l.fields {
+			if ni := c.numIdx[i]; ni >= 0 {
+				n, err := packNumeric(f, buf[offset:], c.numKinds[ni], c.nums[ni])
+				if err != nil {
+					return offset, fmt.Errorf("packet: layer %s field %s: %w", l.proto, f.Name(), err)
+				}
+				offset += n
+				continue
+			}
+			n, err := packFieldInto(f, buf[offset:], c.objs[c.objIdx[i]])
+			if err != nil {
+				return offset, fmt.Errorf("packet: layer %s field %s: %w", l.proto, f.Name(), err)
+			}
+			offset += n
+		}
+		return offset, nil
+	}
+	for i, f := range l.fields {
 		if cf, ok := f.(*fields.ConditionalField); ok {
 			if !cf.Active(l.values) {
 				continue
 			}
 		}
+		if c != nil {
+			if c.values != nil {
+				if val, exists := c.values[f.Name()]; exists {
+					n, err := packFieldInto(f, buf[offset:], val)
+					if err != nil {
+						return offset, fmt.Errorf("packet: layer %s field %s: %w", l.proto, f.Name(), err)
+					}
+					offset += n
+					continue
+				}
+			}
+			if ni := c.numIdx[i]; ni >= 0 {
+				n, err := packNumeric(f, buf[offset:], c.numKinds[ni], c.nums[ni])
+				if err != nil {
+					return offset, fmt.Errorf("packet: layer %s field %s: %w", l.proto, f.Name(), err)
+				}
+				offset += n
+				continue
+			}
+			n, err := packFieldInto(f, buf[offset:], c.objs[c.objIdx[i]])
+			if err != nil {
+				return offset, fmt.Errorf("packet: layer %s field %s: %w", l.proto, f.Name(), err)
+			}
+			offset += n
+			continue
+		}
 		val, exists := l.values[f.Name()]
 		if !exists {
 			continue
 		}
-		pi, ok := f.(interface {
-			PackInto([]byte, any) (int, error)
-		})
-		if !ok {
-			// Fallback to Pack + copy for fields without PackInto.
-			b, err := f.Pack(val)
-			if err != nil {
-				return offset, fmt.Errorf("packet: layer %s field %s: %w", l.proto, f.Name(), err)
-			}
-			if len(b) > len(buf)-offset {
-				return offset, io.ErrShortBuffer
-			}
-			copy(buf[offset:], b)
-			offset += len(b)
-			continue
-		}
-		n, err := pi.PackInto(buf[offset:], val)
+		n, err := packFieldInto(f, buf[offset:], val)
 		if err != nil {
 			return offset, fmt.Errorf("packet: layer %s field %s: %w", l.proto, f.Name(), err)
-		}
-		if n < 0 || n > len(buf)-offset {
-			return offset, io.ErrShortBuffer
 		}
 		offset += n
 	}
 	return offset, nil
 }
 
+func packFieldInto(f fields.Field, buf []byte, val any) (int, error) {
+	if a, ok := val.(*decodedAddress); ok {
+		if size := addressSize(f); size != 0 && a.size == size {
+			if size > len(buf) {
+				return 0, io.ErrShortBuffer
+			}
+			return copy(buf, a.data[:size]), nil
+		}
+		val = a.load()
+	}
+	if pi, ok := f.(interface {
+		PackInto([]byte, any) (int, error)
+	}); ok {
+		n, err := pi.PackInto(buf, val)
+		if err != nil {
+			return n, err
+		}
+		if n < 0 || n > len(buf) {
+			return n, io.ErrShortBuffer
+		}
+		return n, nil
+	}
+	b, err := f.Pack(val)
+	if err != nil {
+		return 0, err
+	}
+	if len(b) > len(buf) {
+		return 0, io.ErrShortBuffer
+	}
+	return copy(buf, b), nil
+}
+
 // WireSize computes the serialized size of this layer without allocating.
 func (l *Layer) WireSize() int {
+	l = l.current()
+	if c := l.compact; c != nil {
+		total := c.layout.fixedSize
+		for _, i := range c.layout.varFields {
+			val, exists := l.compactValueAt(i)
+			if !exists {
+				continue
+			}
+			switch v := val.(type) {
+			case string:
+				total += len(v)
+			case []byte:
+				total += len(v)
+			default:
+				f := l.fields[i]
+				if s, ok := f.(interface{ PackedSize(any) int }); ok {
+					total += s.PackedSize(val)
+					continue
+				}
+				b, _ := f.Pack(val)
+				total += len(b)
+			}
+		}
+		return total
+	}
 	total := 0
 	for _, f := range l.fields {
 		if cf, ok := f.(*fields.ConditionalField); ok {

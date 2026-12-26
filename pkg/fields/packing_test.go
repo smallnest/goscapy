@@ -3,6 +3,7 @@ package fields
 import (
 	"bytes"
 	"fmt"
+	"net"
 	"testing"
 )
 
@@ -121,6 +122,89 @@ func TestPackIntoRejectsInvalidInput(t *testing.T) {
 	}
 	if _, _, err := fixed.Unpack(nil); err == nil {
 		t.Fatal("Unpack accepted a negative fixed size")
+	}
+}
+
+func TestPackIntoAddressStringForms(t *testing.T) {
+	mac := NewMACField("mac", nil)
+	for _, s := range []string{
+		"01:02:03:04:05:06",
+		"01-02-03-04-05-06",
+		"0102.0304.0506",
+		"010203040506",
+		"AA:BB:CC:DD:EE:FF",
+	} {
+		want, err := mac.Pack(s)
+		if err != nil {
+			t.Fatalf("Pack(%q): %v", s, err)
+		}
+		buf := make([]byte, 6)
+		if n, err := mac.PackInto(buf, s); err != nil || n != 6 || !bytes.Equal(buf, want) {
+			t.Fatalf("PackInto(%q) = %x, %d, %v; want %x", s, buf, n, err, want)
+		}
+	}
+	for _, s := range []string{
+		"",
+		"01:02:03:04:05",
+		"01:02:03:04:05:06:07",
+		"01:02-03:04:05:06",
+		"01:02:03:04:05:0g",
+		"01:02:03:04:05:06:07:08",
+	} {
+		buf := bytes.Repeat([]byte{0xcc}, 6)
+		if _, err := mac.PackInto(buf, s); err == nil {
+			t.Fatalf("PackInto accepted invalid MAC %q", s)
+		}
+		if !bytes.Equal(buf, bytes.Repeat([]byte{0xcc}, 6)) {
+			t.Fatalf("PackInto modified buffer for invalid MAC %q: %x", s, buf)
+		}
+	}
+
+	ipv4 := NewIPField("ipv4", nil)
+	ipv6 := NewIPv6Field("ipv6", nil)
+	for _, tc := range []struct {
+		field Field
+		val   any
+		want  []byte
+	}{
+		{ipv4, "192.0.2.1", []byte{192, 0, 2, 1}},
+		{ipv4, "::ffff:192.0.2.1", []byte{192, 0, 2, 1}},
+		{ipv4, net.IP{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 192, 0, 2, 1}, []byte{192, 0, 2, 1}},
+		{ipv6, "2001:db8::1", []byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}},
+		{ipv6, "192.0.2.1", []byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 192, 0, 2, 1}},
+		{ipv6, net.IP{192, 0, 2, 1}, []byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 192, 0, 2, 1}},
+		{ipv6, []byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}, []byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}},
+	} {
+		packed, err := tc.field.Pack(tc.val)
+		if err != nil || !bytes.Equal(packed, tc.want) {
+			t.Fatalf("Pack(%T, %v) = %x, %v; want %x", tc.val, tc.val, packed, err, tc.want)
+		}
+		buf := make([]byte, len(tc.want))
+		n, err := tc.field.(interface {
+			PackInto([]byte, any) (int, error)
+		}).PackInto(buf, tc.val)
+		if err != nil || n != len(tc.want) || !bytes.Equal(buf, tc.want) {
+			t.Fatalf("PackInto(%T, %v) = %x, %d, %v; want %x", tc.val, tc.val, buf, n, err, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		field Field
+		val   any
+	}{
+		{ipv4, "fe80::1%eth0"},
+		{ipv4, "2001:db8::1"},
+		{ipv4, "192.0.2.256"},
+		{ipv4, []byte{192, 0, 2, 1}},
+		{ipv6, "fe80::1%eth0"},
+		{ipv6, "not-an-ip"},
+		{ipv6, []byte{192, 0, 2, 1}},
+	} {
+		buf := make([]byte, 16)
+		if _, err := tc.field.(interface {
+			PackInto([]byte, any) (int, error)
+		}).PackInto(buf, tc.val); err == nil {
+			t.Fatalf("PackInto accepted invalid IP %T %v", tc.val, tc.val)
+		}
 	}
 }
 

@@ -8,19 +8,23 @@ import (
 // NewUDP creates a UDP header layer with sensible defaults.
 // Defaults: len=8 (header only, no payload), checksum=0 (auto-computed during Build).
 func NewUDP() *packet.Layer {
-	return packet.NewLayer("UDP", []fields.Field{
+	return makeUDPLayer()
+}
+
+var makeUDPLayer = packet.NewLayerFactory("UDP", func() []fields.Field {
+	return []fields.Field{
 		fields.NewShortField("sport", 0),  // source port
 		fields.NewShortField("dport", 0),  // destination port
 		fields.NewShortField("len", 8),    // length (header + payload), updated during Build
 		fields.NewShortField("chksum", 0), // auto-computed during Build
-	})
-}
+	}
+})
 
 // NewUDPWith creates a UDP header with the given source and destination ports.
 func NewUDPWith(sport, dport uint16) *packet.Layer {
 	l := NewUDP()
-	_ = l.Set("sport", sport)
-	_ = l.Set("dport", dport)
+	_ = l.SetUint("sport", uint64(sport))
+	_ = l.SetUint("dport", uint64(dport))
 	return l
 }
 
@@ -32,10 +36,10 @@ func udpBuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []byt
 
 	// Compute total length: header (8) + upper payload.
 	totalLen := uint16(8 + len(upperBytes))
-	_ = layer.Set("len", totalLen)
+	_ = layer.SetUint("len", uint64(totalLen))
 
 	// Serialize with zero checksum into buf.
-	_ = layer.Set("chksum", uint16(0))
+	_ = layer.SetUint("chksum", 0)
 	n, err := layer.SerializeInto(buf)
 	if err != nil {
 		return 0, err
@@ -49,14 +53,14 @@ func udpBuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []byt
 
 	var csum uint16
 	if addr.isV6 {
-		csum = checksumIPv6Pseudo(addr.src, addr.dst, IPv6NextHdrUDP, buf[:n], upperBytes)
+		csum = checksumIPv6Pseudo(addr.src[:addr.size], addr.dst[:addr.size], IPv6NextHdrUDP, buf[:n], upperBytes)
 	} else {
-		csum = checksumIPv4Pseudo(addr.src, addr.dst, 17, buf[:n], upperBytes)
+		csum = checksumIPv4Pseudo(addr.src[:addr.size], addr.dst[:addr.size], 17, buf[:n], upperBytes)
 	}
 	if csum == 0 {
 		csum = 0xFFFF // RFC 768: 0 means "no checksum", use 0xFFFF instead
 	}
-	_ = layer.Set("chksum", csum)
+	_ = layer.SetUint("chksum", uint64(csum))
 	buf[6] = byte(csum >> 8)
 	buf[7] = byte(csum)
 	return n, nil

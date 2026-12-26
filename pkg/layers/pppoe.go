@@ -58,7 +58,7 @@ func NewPPPoEWith(code uint8, sessionID uint16) *packet.Layer {
 // bytes, writing directly into buf.
 func pppoeBuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []byte) (int, error) {
 	layer := pkt.Layers()[layerIdx]
-	_ = layer.Set("len", uint16(len(upperBytes)))
+	_ = layer.SetUint("len", uint64(uint16(len(upperBytes))))
 	return layer.SerializeInto(buf)
 }
 

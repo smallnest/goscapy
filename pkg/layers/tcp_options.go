@@ -58,7 +58,7 @@ func TCPOptNOPVal() TCPOption {
 
 // ParseTCPOptions parses raw option bytes into a slice of TCPOption.
 func ParseTCPOptions(data []byte) []TCPOption {
-	var opts []TCPOption
+	opts := make([]TCPOption, 0, len(data)/2)
 	for i := 0; i < len(data); {
 		kind := data[i]
 		if kind == TCPOptEOL {
@@ -83,6 +83,9 @@ func ParseTCPOptions(data []byte) []TCPOption {
 		}
 		opts = append(opts, opt)
 		i += int(length)
+	}
+	if len(opts) == 0 {
+		return nil
 	}
 	return opts
 }

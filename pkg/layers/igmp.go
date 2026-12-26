@@ -54,7 +54,7 @@ func igmpBuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []by
 		_ = layer.Set("gaddr", "0.0.0.0")
 	}
 
-	_ = layer.Set("chksum", uint16(0))
+	_ = layer.SetUint("chksum", 0)
 	n, err := layer.SerializeInto(buf)
 	if err != nil {
 		return 0, err
@@ -64,7 +64,7 @@ func igmpBuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []by
 	sum += checksumSum(upperBytes)
 	csum := foldChecksum(sum)
 
-	_ = layer.Set("chksum", csum)
+	_ = layer.SetUint("chksum", uint64(csum))
 	buf[2] = byte(csum >> 8)
 	buf[3] = byte(csum)
 	return n, nil

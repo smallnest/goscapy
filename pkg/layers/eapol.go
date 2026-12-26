@@ -50,7 +50,7 @@ func NewEAPOLWith(eapolType uint8) *packet.Layer {
 // eapolBuildHook auto-computes the EAPOL body length from the upper-layer bytes.
 func eapolBuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []byte) (int, error) {
 	layer := pkt.Layers()[layerIdx]
-	_ = layer.Set("len", uint16(len(upperBytes)))
+	_ = layer.SetUint("len", uint64(uint16(len(upperBytes))))
 	return layer.SerializeInto(buf)
 }
 
@@ -95,6 +95,6 @@ func eapBuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []byt
 			dataLen = len(t)
 		}
 	}
-	_ = layer.Set("len", uint16(4+dataLen+len(upperBytes)))
+	_ = layer.SetUint("len", uint64(uint16(4+dataLen+len(upperBytes))))
 	return layer.SerializeInto(buf)
 }

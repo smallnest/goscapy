@@ -73,6 +73,7 @@ func (l *Layer) Describe() string {
 // String returns a detailed one-line representation of the layer.
 func (l *Layer) String() string {
 	var parts []string
+	l = l.current()
 	for _, f := range l.fields {
 		cf, isCond := f.(*fields.ConditionalField)
 		name := f.Name()
@@ -81,7 +82,7 @@ func (l *Layer) String() string {
 				continue
 			}
 		}
-		val, exists := l.values[name]
+		val, exists := l.lookup(name)
 		if !exists {
 			continue
 		}
@@ -92,6 +93,7 @@ func (l *Layer) String() string {
 
 // writeFields writes field name/type/value lines to the builder with the given indent.
 func (l *Layer) writeFields(b *strings.Builder, indent string) {
+	l = l.current()
 	for _, f := range l.fields {
 		cf, isCond := f.(*fields.ConditionalField)
 		name := f.Name()
@@ -100,7 +102,7 @@ func (l *Layer) writeFields(b *strings.Builder, indent string) {
 				continue
 			}
 		}
-		val, exists := l.values[name]
+		val, exists := l.lookup(name)
 		if !exists {
 			continue
 		}

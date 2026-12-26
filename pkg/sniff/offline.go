@@ -81,6 +81,7 @@ func sniffOfflineReader(r io.Reader, cfg OfflineConfig, handler SniffHandler, do
 		}
 	}
 
+	var rec pcap.PacketRecord
 	processed := 0
 	for cfg.Count <= 0 || processed < cfg.Count {
 		select {
@@ -88,8 +89,7 @@ func sniffOfflineReader(r io.Reader, cfg OfflineConfig, handler SniffHandler, do
 			return nil
 		default:
 		}
-		rec, err := rd.ReadPacket()
-		if err != nil {
+		if err := rd.ReadPacketInto(&rec); err != nil {
 			if err == io.EOF {
 				break
 			}
@@ -100,7 +100,11 @@ func sniffOfflineReader(r io.Reader, cfg OfflineConfig, handler SniffHandler, do
 			continue
 		}
 
+		// Rejected BPF records can reuse their buffer. Once parsing starts,
+		// a Raw layer or a custom decoder may retain a slice of the record.
+		rec.Data = rec.Data[:len(rec.Data):len(rec.Data)]
 		pkt, err := rec.Packet()
+		rec.Data = nil
 		if err != nil {
 			continue // skip undissectable records
 		}

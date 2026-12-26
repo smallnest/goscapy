@@ -17,7 +17,11 @@ const (
 // NewIP creates an IPv4 header layer with sensible defaults.
 // Defaults: version/ihl=0x45 (v4, 5 words), ttl=64, checksum=0 (auto-computed during Build).
 func NewIP() *packet.Layer {
-	return packet.NewLayer("IP", []fields.Field{
+	return makeIPLayer()
+}
+
+var makeIPLayer = packet.NewLayerFactory("IP", func() []fields.Field {
+	return []fields.Field{
 		fields.NewByteField("verihl", 0x45), // version=4, ihl=5
 		fields.NewByteField("tos", 0),
 		fields.NewShortField("len", 20), // total length, updated during Build
@@ -28,8 +32,8 @@ func NewIP() *packet.Layer {
 		fields.NewShortField("chksum", 0), // auto-computed during Build
 		fields.NewIPField("src", nil),
 		fields.NewIPField("dst", nil),
-	})
-}
+	}
+})
 
 // IPVersion extracts the version field from the verihl byte.
 func IPVersion(verihl uint8) uint8 { return verihl >> 4 }
@@ -62,17 +66,17 @@ func ipBuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []byte
 		headerSize = 20
 	}
 	totalLen := uint16(headerSize + len(upperBytes))
-	_ = layer.Set("len", totalLen)
+	_ = layer.SetUint("len", uint64(totalLen))
 
 	// Serialize with zero checksum into buf.
-	_ = layer.Set("chksum", uint16(0))
+	_ = layer.SetUint("chksum", 0)
 	n, err := layer.SerializeInto(buf)
 	if err != nil {
 		return 0, err
 	}
 
 	csum := IPChecksum(buf[:n])
-	_ = layer.Set("chksum", csum)
+	_ = layer.SetUint("chksum", uint64(csum))
 	buf[10] = byte(csum >> 8)
 	buf[11] = byte(csum)
 	return n, nil

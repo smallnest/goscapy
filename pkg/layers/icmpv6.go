@@ -64,54 +64,34 @@ func icmpv6BuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []
 	}
 
 	// Serialize header with zero checksum into buf.
-	_ = layer.Set("chksum", uint16(0))
+	_ = layer.SetUint("chksum", 0)
 	n, err := layer.SerializeInto(buf)
 	if err != nil {
 		return 0, err
 	}
 
-	csum := checksumIPv6Pseudo(srcIP, dstIP, IPv6NextHdrICMP, buf[:n], upperBytes)
-	_ = layer.Set("chksum", csum)
+	csum := checksumIPv6Pseudo(srcIP[:], dstIP[:], IPv6NextHdrICMP, buf[:n], upperBytes)
+	_ = layer.SetUint("chksum", uint64(csum))
 	buf[2] = byte(csum >> 8)
 	buf[3] = byte(csum)
 	return n, nil
 }
 
 // findIPv6Addresses searches downward from layerIdx to find the nearest IPv6 layer
-// and returns its src and dst IP addresses as 16-byte slices.
-func findIPv6Addresses(pkt *packet.Packet, layerIdx int) (srcIP, dstIP []byte, err error) {
+// and returns its src and dst IP addresses as 16-byte arrays.
+func findIPv6Addresses(pkt *packet.Packet, layerIdx int) (srcIP, dstIP [net.IPv6len]byte, err error) {
+	layers := pkt.Layers()
 	for i := layerIdx - 1; i >= 0; i-- {
-		if pkt.Layers()[i].Proto() == "IPv6" {
-			ipLayer := pkt.Layers()[i]
+		if layers[i].Proto() == "IPv6" {
+			ipLayer := layers[i]
 			src, _ := ipLayer.Get("src")
 			dst, _ := ipLayer.Get("dst")
 
-			srcIP = ipv6ToBytes(src)
-			dstIP = ipv6ToBytes(dst)
-
-			if len(srcIP) != 16 || len(dstIP) != 16 {
-				return nil, nil, fmt.Errorf("layers: IPv6 addresses not set for ICMPv6 checksum")
+			if !readIPBytes(&srcIP, src, net.IPv6len) || !readIPBytes(&dstIP, dst, net.IPv6len) {
+				return srcIP, dstIP, fmt.Errorf("layers: IPv6 addresses not set for ICMPv6 checksum")
 			}
 			return srcIP, dstIP, nil
 		}
 	}
-	return nil, nil, fmt.Errorf("layers: no IPv6 layer found below layer %d for ICMPv6 checksum", layerIdx)
-}
-
-// ipv6ToBytes converts an IP field value to a 16-byte IPv6 address.
-func ipv6ToBytes(v any) []byte {
-	switch ip := v.(type) {
-	case net.IP:
-		return ip.To16()
-	case string:
-		parsed := net.ParseIP(ip)
-		if parsed != nil {
-			return parsed.To16()
-		}
-	case []byte:
-		if len(ip) == 16 {
-			return ip
-		}
-	}
-	return nil
+	return srcIP, dstIP, fmt.Errorf("layers: no IPv6 layer found below layer %d for ICMPv6 checksum", layerIdx)
 }

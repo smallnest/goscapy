@@ -159,7 +159,8 @@ func (p *Packet) Sync() {
 // Validate checks that all layers have consistent field values.
 func (p *Packet) Validate() error {
 	for i, l := range p.layers {
-		for _, f := range l.Fields() {
+		l = l.current()
+		for _, f := range l.fields {
 			if cf, ok := f.(*fields.ConditionalField); ok {
 				if cf.Active(l.values) {
 					if _, exists := l.values[f.Name()]; !exists {
@@ -209,7 +210,13 @@ func (p *Packet) buildFrom(startIdx int, buf []byte, reuseBuf bool) ([]byte, err
 	n := len(p.layers)
 
 	// Phase 1: Compute layer offsets and total wire size.
-	layerOff := make([]int, n+1)
+	var inlineOffsets [8]int
+	var layerOff []int
+	if n < len(inlineOffsets) {
+		layerOff = inlineOffsets[:n+1]
+	} else {
+		layerOff = make([]int, n+1)
+	}
 	total := 0
 	for i := startIdx; i < n; i++ {
 		layerOff[i] = total

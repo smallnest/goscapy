@@ -24,7 +24,11 @@ const (
 // checksum=0 (auto-computed during Build).
 // The dataofs field stores the raw wire byte (upper nibble = data offset in 32-bit words).
 func NewTCP() *packet.Layer {
-	return packet.NewLayer("TCP", []fields.Field{
+	return makeTCPLayer()
+}
+
+var makeTCPLayer = packet.NewLayerFactory("TCP", func() []fields.Field {
+	return []fields.Field{
 		fields.NewShortField("sport", 0),     // source port
 		fields.NewShortField("dport", 0),     // destination port
 		fields.NewIntField("seq", 0),         // sequence number
@@ -35,14 +39,14 @@ func NewTCP() *packet.Layer {
 		fields.NewShortField("chksum", 0), // auto-computed during Build
 		fields.NewShortField("urgptr", 0),
 		newTCPOptionsField(), // variable-length TCP options
-	})
-}
+	}
+})
 
 // NewTCPWith creates a TCP header with the given source port, destination port, and flags.
 func NewTCPWith(sport, dport uint16, flags uint8) *packet.Layer {
 	l := NewTCP()
-	_ = l.Set("sport", sport)
-	_ = l.Set("dport", dport)
+	_ = l.SetUint("sport", uint64(sport))
+	_ = l.SetUint("dport", uint64(dport))
 	_ = l.Set("flags", flags)
 	return l
 }
@@ -65,7 +69,7 @@ func tcpBuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []byt
 	_ = layer.Set("dataofs", uint8(len(buf)/4<<4))
 
 	// Serialize with zero checksum into buf.
-	_ = layer.Set("chksum", uint16(0))
+	_ = layer.SetUint("chksum", 0)
 	n, err := layer.SerializeInto(buf)
 	if err != nil {
 		return 0, err
@@ -79,11 +83,11 @@ func tcpBuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []byt
 
 	var csum uint16
 	if addr.isV6 {
-		csum = checksumIPv6Pseudo(addr.src, addr.dst, IPv6NextHdrTCP, buf[:n], upperBytes)
+		csum = checksumIPv6Pseudo(addr.src[:addr.size], addr.dst[:addr.size], IPv6NextHdrTCP, buf[:n], upperBytes)
 	} else {
-		csum = checksumIPv4Pseudo(addr.src, addr.dst, 6, buf[:n], upperBytes)
+		csum = checksumIPv4Pseudo(addr.src[:addr.size], addr.dst[:addr.size], 6, buf[:n], upperBytes)
 	}
-	_ = layer.Set("chksum", csum)
+	_ = layer.SetUint("chksum", uint64(csum))
 	buf[16] = byte(csum >> 8)
 	buf[17] = byte(csum)
 	return n, nil
