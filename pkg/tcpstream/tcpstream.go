@@ -6,7 +6,10 @@
 package tcpstream
 
 import (
+	"bytes"
+
 	"net"
+	"slices"
 	"sync"
 	"time"
 
@@ -34,14 +37,16 @@ type StreamID struct {
 	A, B StreamKey
 }
 
-// normalizeStreamID returns a canonical StreamID for a pair of endpoints.
-func normalizeStreamID(srcIP net.IP, srcPort uint16, dstIP net.IP, dstPort uint16) StreamID {
-	a := makeKey(srcIP, srcPort, dstIP, dstPort)
-	b := makeKey(dstIP, dstPort, srcIP, srcPort)
-	if lessKey(a, b) {
-		return StreamID{A: a, B: b}
+func (k StreamKey) reverse() StreamKey {
+	return StreamKey{SrcIP: k.DstIP, DstIP: k.SrcIP, SrcPort: k.DstPort, DstPort: k.SrcPort}
+}
+
+func (k StreamKey) id() StreamID {
+	reverse := k.reverse()
+	if c := bytes.Compare(k.SrcIP[:], k.DstIP[:]); c < 0 || c == 0 && k.SrcPort < k.DstPort {
+		return StreamID{k, reverse}
 	}
-	return StreamID{A: b, B: a}
+	return StreamID{reverse, k}
 }
 
 func makeKey(srcIP net.IP, srcPort uint16, dstIP net.IP, dstPort uint16) StreamKey {
@@ -61,23 +66,6 @@ func makeKey(srcIP net.IP, srcPort uint16, dstIP net.IP, dstPort uint16) StreamK
 	return k
 }
 
-func lessKey(a, b StreamKey) bool {
-	for i := range a.SrcIP {
-		if a.SrcIP[i] != b.SrcIP[i] {
-			return a.SrcIP[i] < b.SrcIP[i]
-		}
-	}
-	for i := range a.DstIP {
-		if a.DstIP[i] != b.DstIP[i] {
-			return a.DstIP[i] < b.DstIP[i]
-		}
-	}
-	if a.SrcPort != b.SrcPort {
-		return a.SrcPort < b.SrcPort
-	}
-	return a.DstPort < b.DstPort
-}
-
 // Direction indicates which half of the conversation.
 type Direction int
 
@@ -87,47 +75,37 @@ const (
 	DirServerToClient
 )
 
-// segment is one TCP segment within a stream direction.
-type segment struct {
-	seq  uint32
-	data []byte
+// Allocate only blocks containing out-of-order bytes. Duplicate and
+// overlapping segments share storage, even for one-byte retransmissions.
+const blockSize = 1024
+
+type block struct {
+	data    [blockSize]byte
+	present [blockSize / 8]byte
+	end     int
 }
 
-// halfStream tracks one direction of a TCP conversation.
+func (b *block) has(i int) bool { return b.present[i/8]&(1<<(i%8)) != 0 }
+
 type halfStream struct {
-	key      StreamKey
-	segments []segment
-	nextSeq  uint32 // expected next sequence number
-	isn      uint32 // initial sequence number
-	started  bool
-	buf      []byte // reassembled bytes
-	totalBuf int    // total bytes buffered (for DoS protection)
-	lastSeen time.Time
-	finished bool // FIN received
+	base    uint32
+	started bool
+	buf     bytes.Buffer
+	pending map[int]*block
 }
 
-func newHalfStream(key StreamKey) *halfStream {
-	return &halfStream{
-		key:      key,
-		segments: make([]segment, 0),
-		lastSeen: time.Now(),
-	}
-}
-
-// tcpStream holds both directions of a TCP conversation.
 type tcpStream struct {
-	id       StreamID
-	client   *halfStream
-	server   *halfStream
-	lastSeen time.Time
+	clientKey      StreamKey
+	client, server halfStream
+	lastSeen       time.Time
 }
 
 // TCPStream is the public view of a reassembled TCP stream.
 type TCPStream struct {
 	ID          StreamID
-	ClientBytes []byte // client → server bytes
-	ServerBytes []byte // server → client bytes
-	Direction   Direction
+	ClientBytes []byte    // client → server bytes
+	ServerBytes []byte    // server → client bytes
+	Direction   Direction // packet direction for Submit, DirUnknown for ReadStream
 }
 
 // Reassembler reassembles TCP segments into ordered byte streams.
@@ -137,15 +115,20 @@ type Reassembler struct {
 	timeout    time.Duration
 	maxStreams int
 	stopGC     chan struct{}
+	closeOnce  sync.Once
 	gcDone     chan struct{}
 }
 
 // Option configures a Reassembler.
 type Option func(*Reassembler)
 
-// WithStreamTimeout sets the stream expiration timeout (default 120s).
+// WithStreamTimeout sets the stream expiration timeout (default 120s). Non-positive values are ignored.
 func WithStreamTimeout(d time.Duration) Option {
-	return func(r *Reassembler) { r.timeout = d }
+	return func(r *Reassembler) {
+		if d > 0 {
+			r.timeout = d
+		}
+	}
 }
 
 // WithMaxStreams sets the maximum concurrent streams (DoS protection).
@@ -172,257 +155,196 @@ func New(opts ...Option) *Reassembler {
 
 // Close stops the background garbage collector.
 func (r *Reassembler) Close() {
-	close(r.stopGC)
+	r.closeOnce.Do(func() { close(r.stopGC) })
 	<-r.gcDone
 }
 
-// Submit processes a packet containing a TCP segment.
-// It returns a non-nil TCPStream when new data is available for a stream,
-// or nil if the packet is not TCP or data was already seen (retransmission).
-//
-// The caller should pass dissected packets (containing both IP and TCP layers).
+// Submit processes a TCP packet and returns an independent snapshot for
+// data (including retransmissions and gaps) or FIN. Other packets return nil.
 func (r *Reassembler) Submit(pkt *packet.Packet) *TCPStream {
-	ipLayer := pkt.GetLayer("IP")
-	if ipLayer == nil {
-		// Also try IPv6
-		ipLayer = pkt.GetLayer("IPv6")
-	}
-	if ipLayer == nil {
+	return r.submit(pkt, true).clone()
+}
+
+// Add processes a packet without copying the accumulated stream. For offline
+// analysis, call Add for each packet, then use StreamIDs and ReadStream.
+func (r *Reassembler) Add(pkt *packet.Packet) { r.submit(pkt, false) }
+
+func (r *Reassembler) submit(pkt *packet.Packet, snapshot bool) *TCPStream {
+	tcp := pkt.GetLayer("TCP")
+	if tcp == nil {
 		return nil
 	}
-
-	tcpLayer := pkt.GetLayer("TCP")
-	if tcpLayer == nil {
+	ip := pkt.GetLayer("IP")
+	if ip == nil {
+		ip = pkt.GetLayer("IPv6")
+	}
+	if ip == nil {
 		return nil
 	}
-
-	srcIP := extractIP(ipLayer, "src")
-	dstIP := extractIP(ipLayer, "dst")
-	if srcIP == nil || dstIP == nil {
+	flagsVal, _ := tcp.Get("flags")
+	flags, _ := flagsVal.(uint8)
+	syn, rst := flags&layers.TCPSyn != 0, flags&layers.TCPRst != 0
+	var data []byte
+	if !rst {
+		data = extractTCPPayload(pkt, tcp)
+		if len(data) == 0 && !syn && flags&layers.TCPFin == 0 {
+			return nil
+		}
+	}
+	src, dst := extractIP(ip, "src"), extractIP(ip, "dst")
+	if src.To16() == nil || dst.To16() == nil {
 		return nil
 	}
-
-	sportVal, _ := tcpLayer.Get("sport")
-	dportVal, _ := tcpLayer.Get("dport")
-	seqVal, _ := tcpLayer.Get("seq")
-	flagsVal, _ := tcpLayer.Get("flags")
-
+	sportVal, _ := tcp.Get("sport")
+	dportVal, _ := tcp.Get("dport")
+	seqVal, _ := tcp.Get("seq")
 	sport, _ := sportVal.(uint16)
 	dport, _ := dportVal.(uint16)
 	seq, _ := seqVal.(uint32)
-	flags, _ := flagsVal.(uint8)
-
-	// Extract TCP payload (bytes after TCP header).
-	payload := extractTCPPayload(pkt, tcpLayer)
-	isSyn := flags&layers.TCPSyn != 0
-	isFin := flags&layers.TCPFin != 0
-	isRst := flags&layers.TCPRst != 0
-
-	// SYN with no payload: establish stream, set ISN.
-	// SYN+ACK is also valid (server response).
-	if isSyn && len(payload) == 0 && !isFin {
-		return r.handleSyn(srcIP, sport, dstIP, dport, seq, isRst)
-	}
-
-	// RST: tear down stream
-	if isRst {
-		return r.handleRst(srcIP, sport, dstIP, dport)
-	}
-
-	// No payload and no FIN: just an ACK, skip
-	if len(payload) == 0 && !isFin {
-		return nil
-	}
-
-	return r.handleData(srcIP, sport, dstIP, dport, seq, payload, isFin)
-}
-
-// handleSyn processes a SYN segment to establish a new stream.
-func (r *Reassembler) handleSyn(srcIP net.IP, srcPort uint16, dstIP net.IP, dstPort uint16, seq uint32, rst bool) *TCPStream {
-	id := normalizeStreamID(srcIP, srcPort, dstIP, dstPort)
-	key := makeKey(srcIP, srcPort, dstIP, dstPort)
+	key := makeKey(src, sport, dst, dport)
+	id := key.id()
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
-
-	s, exists := r.streams[id]
-	if !exists {
-		if len(r.streams) >= r.maxStreams {
-			return nil
-		}
-		s = &tcpStream{
-			id:     id,
-			client: newHalfStream(key),
-			server: newHalfStream(makeKey(dstIP, dstPort, srcIP, srcPort)),
-		}
-		r.streams[id] = s
-	}
-
-	hs := s.client
-	if hs.key != key {
-		hs = s.server
-	}
-	if !hs.started {
-		hs.isn = seq
-		hs.nextSeq = seq + 1
-		hs.started = true
-	}
-	s.lastSeen = time.Now()
-
-	return nil
-}
-
-// handleRst removes a stream on RST.
-func (r *Reassembler) handleRst(srcIP net.IP, srcPort uint16, dstIP net.IP, dstPort uint16) *TCPStream {
-	id := normalizeStreamID(srcIP, srcPort, dstIP, dstPort)
-
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	delete(r.streams, id)
-	return nil
-}
-
-// handleData processes a data segment and attempts reassembly.
-func (r *Reassembler) handleData(srcIP net.IP, srcPort uint16, dstIP net.IP, dstPort uint16, seq uint32, payload []byte, fin bool) *TCPStream {
-	id := normalizeStreamID(srcIP, srcPort, dstIP, dstPort)
-	key := makeKey(srcIP, srcPort, dstIP, dstPort)
-
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	s, exists := r.streams[id]
-	if !exists {
-		if len(r.streams) >= r.maxStreams {
-			return nil
-		}
-		s = &tcpStream{
-			id:     id,
-			client: newHalfStream(key),
-			server: newHalfStream(makeKey(dstIP, dstPort, srcIP, srcPort)),
-		}
-		r.streams[id] = s
-	}
-
-	// Find which half-stream this belongs to.
-	hs := s.client
-	if hs.key != key {
-		hs = s.server
-	}
-
-	// If not started (missed SYN), set ISN from first seen segment.
-	if !hs.started {
-		hs.isn = seq
-		hs.nextSeq = seq
-		hs.started = true
-	}
-
-	hs.lastSeen = time.Now()
-	s.lastSeen = time.Now()
-
-	// DoS protection: reject oversized streams.
-	hs.totalBuf += len(payload)
-	if hs.totalBuf > maxStreamBytes {
+	if rst {
 		delete(r.streams, id)
 		return nil
 	}
-
-	// Handle FIN: mark stream as finished after this data.
-	if fin {
-		hs.finished = true
-	}
-
-	// Skip if entirely before nextSeq (old retransmission).
-	if seqBefore(seq, hs.nextSeq) && seqBeforeEq(addSeq(seq, uint32(len(payload))), hs.nextSeq) {
-		// Still return current stream state
-		return r.snapshotStream(s, id)
-	}
-
-	// Store segment.
-	hs.segments = append(hs.segments, segment{seq: seq, data: payload})
-
-	// Try to advance nextSeq with contiguous data.
-	r.advance(hs)
-
-	return r.snapshotStream(s, id)
-}
-
-// advance tries to extend the reassembly buffer from contiguous segments.
-func (r *Reassembler) advance(hs *halfStream) {
-	for {
-		found := false
-		for i, seg := range hs.segments {
-			if seg.seq == hs.nextSeq {
-				// Exact match: append and advance.
-				hs.buf = append(hs.buf, seg.data...)
-				hs.nextSeq = addSeq(hs.nextSeq, uint32(len(seg.data)))
-				hs.segments = append(hs.segments[:i], hs.segments[i+1:]...)
-				found = true
-				break
-			}
-			// Overlap: segment starts before nextSeq but extends past it.
-			if seqBefore(seg.seq, hs.nextSeq) {
-				end := addSeq(seg.seq, uint32(len(seg.data)))
-				if seqBeforeEq(end, hs.nextSeq) {
-					continue
-				}
-				overlap := subtractSeq(hs.nextSeq, seg.seq)
-				if int(overlap) < len(seg.data) {
-					trimmed := seg.data[overlap:]
-					hs.buf = append(hs.buf, trimmed...)
-					hs.nextSeq = addSeq(hs.nextSeq, uint32(len(trimmed)))
-					hs.segments = append(hs.segments[:i], hs.segments[i+1:]...)
-					found = true
-					break
-				}
-			}
+	s := r.streams[id]
+	if s == nil {
+		if len(r.streams) >= r.maxStreams {
+			return nil
 		}
-		if !found {
-			break
+		s = &tcpStream{clientKey: key}
+		// A capture may start at the second packet of the handshake.
+		if syn && flags&layers.TCPAck != 0 {
+			s.clientKey = key.reverse()
 		}
+		r.streams[id] = s
 	}
-}
-
-// snapshot returns a copy of the current reassembly buffer.
-func (hs *halfStream) snapshot() []byte {
-	if len(hs.buf) == 0 {
+	s.lastSeen = time.Now()
+	h := &s.client
+	direction := DirClientToServer
+	if key != s.clientKey {
+		h = &s.server
+		direction = DirServerToClient
+	}
+	if syn {
+		seq++ // SYN occupies one sequence number even when carrying data.
+	}
+	if !h.started {
+		h.base = seq
+		h.started = true
+	}
+	if len(data) > 0 && !h.insert(seq, data) {
+		delete(r.streams, id)
 		return nil
 	}
-	cp := make([]byte, len(hs.buf))
-	copy(cp, hs.buf)
-	return cp
-}
-
-// snapshotStream creates a TCPStream snapshot from both directions.
-func (r *Reassembler) snapshotStream(s *tcpStream, id StreamID) *TCPStream {
-	// Only return if there's something to report.
-	if len(s.client.buf) == 0 && len(s.server.buf) == 0 &&
-		len(s.client.segments) == 0 && len(s.server.segments) == 0 &&
-		!s.client.finished && !s.server.finished {
+	if !snapshot || len(data) == 0 && flags&layers.TCPFin == 0 {
 		return nil
 	}
-	return &TCPStream{
-		ID:          id,
-		ClientBytes: s.client.snapshot(),
-		ServerBytes: s.server.snapshot(),
+	return s.view(id, direction)
+}
+
+// Use signed relative offsets so sequence wraparound preserves byte order.
+func (h *halfStream) insert(seq uint32, data []byte) bool {
+	off := int(int32(seq - h.base))
+	start := h.buf.Len()
+	if len(data) > maxStreamBytes {
+		return false
+	}
+	if off > maxStreamBytes-len(data) {
+		// Ignore distant gaps. Drop a stream that grows past the limit.
+		return off > start
+	}
+	if off+len(data) <= start {
+		return true
+	}
+	if off > start {
+		h.queue(off, data)
+		return true
+	}
+	h.buf.Write(data[start-off:])
+	if len(h.pending) != 0 {
+		h.drain(start)
+	}
+	return true
+}
+
+// Keep the first queued copy of each byte. Data arriving at the current
+// stream position takes priority over queued bytes it covers.
+func (h *halfStream) queue(off int, data []byte) {
+	if h.pending == nil {
+		h.pending = make(map[int]*block)
+	}
+	for len(data) > 0 {
+		index, pos := off/blockSize, off%blockSize
+		b := h.pending[index]
+		if b == nil {
+			b = &block{}
+			h.pending[index] = b
+		}
+		n := min(len(data), blockSize-pos)
+		for i, c := range data[:n] {
+			j := pos + i
+			if !b.has(j) {
+				b.data[j] = c
+				b.present[j/8] |= 1 << (j % 8)
+			}
+		}
+		b.end = max(b.end, pos+n)
+		off += n
+		data = data[n:]
 	}
 }
 
-// ReadStream returns the current reassembled data for a given stream ID.
-// Returns nil if the stream doesn't exist.
+// Drop blocks covered by the new segment, then consume the contiguous prefix.
+func (h *halfStream) drain(start int) {
+	for i := start / blockSize; i < h.buf.Len()/blockSize; i++ {
+		delete(h.pending, i)
+	}
+	for len(h.pending) > 0 {
+		index, pos := h.buf.Len()/blockSize, h.buf.Len()%blockSize
+		b := h.pending[index]
+		if b == nil {
+			return
+		}
+		end := pos
+		for end < b.end && b.has(end) {
+			end++
+		}
+		h.buf.Write(b.data[pos:end])
+		if end < b.end {
+			return
+		}
+		delete(h.pending, index)
+	}
+	h.pending = nil
+}
+
+// Capture slice headers under the lock. Both buffers are append-only, so
+// cloning these prefixes after unlocking does not stall unrelated streams.
+func (s *tcpStream) view(id StreamID, d Direction) *TCPStream {
+	return &TCPStream{ID: id, Direction: d, ClientBytes: s.client.buf.Bytes(), ServerBytes: s.server.buf.Bytes()}
+}
+
+func (v *TCPStream) clone() *TCPStream {
+	if v != nil {
+		v.ClientBytes = bytes.Clone(v.ClientBytes)
+		v.ServerBytes = bytes.Clone(v.ServerBytes)
+	}
+	return v
+}
+
+// ReadStream returns an independent snapshot, or nil for an unknown ID.
 func (r *Reassembler) ReadStream(id StreamID) *TCPStream {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	s, exists := r.streams[id]
-	if !exists {
-		return nil
+	var v *TCPStream
+	if s := r.streams[id]; s != nil {
+		v = s.view(id, DirUnknown)
 	}
-	return &TCPStream{
-		ID:          id,
-		ClientBytes: s.client.snapshot(),
-		ServerBytes: s.server.snapshot(),
-	}
+	r.mu.Unlock()
+	return v.clone()
 }
 
 // StreamIDs returns all active stream IDs.
@@ -454,7 +376,7 @@ func (r *Reassembler) Stats() int {
 // gc periodically removes expired streams.
 func (r *Reassembler) gc() {
 	defer close(r.gcDone)
-	ticker := time.NewTicker(r.timeout / 4)
+	ticker := time.NewTicker(max(time.Nanosecond, r.timeout/4))
 	defer ticker.Stop()
 
 	for {
@@ -494,73 +416,22 @@ func extractIP(layer *packet.Layer, field string) net.IP {
 	return nil
 }
 
-// extractTCPPayload extracts the TCP payload bytes from a packet.
-func extractTCPPayload(pkt *packet.Packet, tcpLayer *packet.Layer) []byte {
-	// Find the Raw layer (TCP payload) or compute from packet bytes.
-	for _, l := range pkt.Layers() {
-		if l.Proto() == "Raw" {
-			v, err := l.Get("load")
-			if err != nil {
-				continue
-			}
-			switch data := v.(type) {
-			case []byte:
-				return data
-			case string:
-				return []byte(data)
-			}
+// Build only layers after TCP. Link and extension headers are not payload.
+func extractTCPPayload(pkt *packet.Packet, tcp *packet.Layer) []byte {
+	stack := pkt.Layers()
+	first := slices.Index(stack, tcp) + 1
+	if first == len(stack) {
+		return nil
+	}
+	if first == len(stack)-1 && stack[first].Proto() == "Raw" {
+		v, _ := stack[first].Get("load")
+		switch data := v.(type) {
+		case []byte:
+			return data
+		case string:
+			return []byte(data)
 		}
 	}
-
-	// Fallback: build the packet and extract TCP payload from wire bytes.
-	raw, err := pkt.Build()
-	if err != nil {
-		return nil
-	}
-
-	// Find IP header end.
-	ipLayer := pkt.GetLayer("IP")
-	if ipLayer == nil {
-		ipLayer = pkt.GetLayer("IPv6")
-	}
-	if ipLayer == nil {
-		return nil
-	}
-
-	var ipHdrLen int
-	if ipLayer.Proto() == "IP" {
-		verihl, _ := ipLayer.Get("verihl")
-		v, _ := verihl.(uint8)
-		ipHdrLen = int(v&0x0F) * 4
-	} else {
-		// IPv6: fixed 40 bytes + extension headers
-		ipHdrLen = 40
-	}
-
-	// Find TCP header length.
-	dataofs, _ := tcpLayer.Get("dataofs")
-	d, _ := dataofs.(uint8)
-	tcpHdrLen := int(d>>4) * 4
-
-	offset := ipHdrLen + tcpHdrLen
-	if offset >= len(raw) {
-		return nil
-	}
-	return raw[offset:]
-}
-
-// ---- TCP sequence number arithmetic (wraps at 2^32) ----
-
-func addSeq(a, b uint32) uint32 { return a + b }
-
-func subtractSeq(a, b uint32) uint32 { return a - b }
-
-// seqBefore reports whether a is before b in sequence space (handles wraparound).
-func seqBefore(a, b uint32) bool {
-	return int32(a-b) < 0
-}
-
-// seqBeforeEq reports whether a is before or equal to b in sequence space.
-func seqBeforeEq(a, b uint32) bool {
-	return int32(a-b) <= 0
+	payload, _ := pkt.BuildFrom(first)
+	return payload
 }

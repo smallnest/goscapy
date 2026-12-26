@@ -1,9 +1,10 @@
 package packetlist
 
 import (
-	"fmt"
+	"bytes"
 	"net"
-	"sort"
+	"slices"
+	"strconv"
 
 	"github.com/smallnest/goscapy/pkg/packet"
 )
@@ -37,93 +38,67 @@ func (pl *PacketList) Sessions() map[SessionKey]*PacketList {
 
 // SessionKeys returns the keys of Sessions() in a stable, sorted order.
 func (pl *PacketList) SessionKeys() []SessionKey {
-	sessions := pl.Sessions()
-	keys := make([]SessionKey, 0, len(sessions))
-	for k := range sessions {
+	seen := make(map[SessionKey]struct{})
+	for _, e := range pl.entries {
+		seen[sessionKey(e.Packet)] = struct{}{}
+	}
+	keys := make([]SessionKey, 0, len(seen))
+	for k := range seen {
 		keys = append(keys, k)
 	}
-	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
+	slices.Sort(keys)
 	return keys
 }
 
 // sessionKey computes the canonical conversation key for a packet.
 func sessionKey(pkt *packet.Packet) SessionKey {
-	srcIP, dstIP, ok := packetIPs(pkt)
-	if !ok {
-		// Non-IP: group by full stack signature.
+	ip := pkt.GetLayer("IP")
+	if ip == nil {
+		ip = pkt.GetLayer("IPv6")
+	}
+	if ip == nil {
 		return SessionKey(pkt.String())
 	}
 
-	// Determine transport and ports if present.
-	if tcp := pkt.GetLayer("TCP"); tcp != nil {
-		sp, dp := ports(tcp)
-		return tupleKey("TCP", srcIP, sp, dstIP, dp)
+	// Preserve transport priority even for nested packets.
+	proto := "IP"
+	var transport *packet.Layer
+	for _, name := range [...]string{"TCP", "UDP", "SCTP"} {
+		if transport = pkt.GetLayer(name); transport != nil {
+			proto = name
+			break
+		}
 	}
-	if udp := pkt.GetLayer("UDP"); udp != nil {
-		sp, dp := ports(udp)
-		return tupleKey("UDP", srcIP, sp, dstIP, dp)
+	var src, dst [64]byte
+	a := endpoint(src[:0], ip, "src", transport, "sport")
+	b := endpoint(dst[:0], ip, "dst", transport, "dport")
+	if bytes.Compare(a, b) > 0 {
+		a, b = b, a
 	}
-	if sctp := pkt.GetLayer("SCTP"); sctp != nil {
-		sp, dp := ports(sctp)
-		return tupleKey("SCTP", srcIP, sp, dstIP, dp)
-	}
-	// IP without recognized transport (ICMP, etc.): group by host pair.
-	return hostPairKey(srcIP, dstIP)
+	return SessionKey(proto + " " + string(a) + " <> " + string(b))
 }
 
-// packetIPs extracts the source and destination IPs from the IP/IPv6 layer.
-func packetIPs(pkt *packet.Packet) (src, dst net.IP, ok bool) {
-	if ip := pkt.GetLayer("IP"); ip != nil {
-		s, _ := ip.Get("src")
-		d, _ := ip.Get("dst")
-		return toIP(s), toIP(d), true
-	}
-	if ip := pkt.GetLayer("IPv6"); ip != nil {
-		s, _ := ip.Get("src")
-		d, _ := ip.Get("dst")
-		return toIP(s), toIP(d), true
-	}
-	return nil, nil, false
-}
-
-func toIP(v any) net.IP {
+// Format in caller-owned scratch space so only the final key escapes.
+func endpoint(buf []byte, ip *packet.Layer, addr string, transport *packet.Layer, port string) []byte {
+	v, _ := ip.Get(addr)
+	var address net.IP
 	switch t := v.(type) {
 	case net.IP:
-		return t
+		address = t
 	case string:
-		return net.ParseIP(t)
+		address = net.ParseIP(t)
 	case []byte:
-		return net.IP(t)
+		address = t
 	}
-	return nil
-}
-
-func ports(l *packet.Layer) (sport, dport uint16) {
-	if v, err := l.Get("sport"); err == nil {
-		sport, _ = v.(uint16)
+	if len(address) == net.IPv4len || len(address) == net.IPv6len {
+		buf, _ = address.AppendText(buf)
+	} else {
+		buf = append(buf, address.String()...)
 	}
-	if v, err := l.Get("dport"); err == nil {
-		dport, _ = v.(uint16)
+	if transport == nil {
+		return buf
 	}
-	return sport, dport
-}
-
-// tupleKey builds a direction-independent 5-tuple key by ordering the two
-// (IP, port) endpoints so that A↔B and B↔A collapse to one session.
-func tupleKey(proto string, src net.IP, sport uint16, dst net.IP, dport uint16) SessionKey {
-	a := fmt.Sprintf("%s:%d", src.String(), sport)
-	b := fmt.Sprintf("%s:%d", dst.String(), dport)
-	if a > b {
-		a, b = b, a
-	}
-	return SessionKey(fmt.Sprintf("%s %s <> %s", proto, a, b))
-}
-
-// hostPairKey builds a direction-independent key for IP traffic without ports.
-func hostPairKey(src, dst net.IP) SessionKey {
-	a, b := src.String(), dst.String()
-	if a > b {
-		a, b = b, a
-	}
-	return SessionKey(fmt.Sprintf("IP %s <> %s", a, b))
+	value, _ := transport.Get(port)
+	n, _ := value.(uint16)
+	return strconv.AppendUint(append(buf, ':'), uint64(n), 10)
 }

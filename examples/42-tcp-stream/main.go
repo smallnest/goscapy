@@ -32,22 +32,22 @@ func main() {
 
 	// 模拟一个 HTTP TCP 会话: 10.0.0.1:5000 ↔ 10.0.0.2:80
 
-	// 1. 三次握手
+	// 1. 三次握手。只收集数据时用 Add，避免每次都复制整个流。
 	fmt.Println("--- 1. TCP 三次握手 ---")
-	r.Submit(mkPkt("10.0.0.1", "10.0.0.2", 5000, 80, 1000, layers.TCPSyn, nil))
+	r.Add(mkPkt("10.0.0.1", "10.0.0.2", 5000, 80, 1000, layers.TCPSyn, nil))
 	fmt.Println("  SYN sent")
-	r.Submit(mkPkt("10.0.0.2", "10.0.0.1", 80, 5000, 2000, layers.TCPSyn|layers.TCPAck, nil))
+	r.Add(mkPkt("10.0.0.2", "10.0.0.1", 80, 5000, 2000, layers.TCPSyn|layers.TCPAck, nil))
 	fmt.Println("  SYN-ACK sent")
-	r.Submit(mkPkt("10.0.0.1", "10.0.0.2", 5000, 80, 1001, layers.TCPAck, nil))
+	r.Add(mkPkt("10.0.0.1", "10.0.0.2", 5000, 80, 1001, layers.TCPAck, nil))
 	fmt.Println("  ACK sent")
 	fmt.Println()
 
 	// 2. 客户端发送请求 (乱序到达)
 	fmt.Println("--- 2. 客户端 HTTP 请求 (乱序) ---")
-	r.Submit(mkPkt("10.0.0.1", "10.0.0.2", 5000, 80, 1005, layers.TCPAck, []byte("/HTTP/1.1\r\nHost: example.com\r\n\r\n")))
+	r.Add(mkPkt("10.0.0.1", "10.0.0.2", 5000, 80, 1005, layers.TCPAck, []byte("/ HTTP/1.1\r\nHost: example.com\r\n\r\n")))
 	fmt.Println("  seq=1005 (乱序，先到)")
 	result := r.Submit(mkPkt("10.0.0.1", "10.0.0.2", 5000, 80, 1001, layers.TCPAck, []byte("GET ")))
-	fmt.Println("  seq=1001 (填满间隙)")
+	fmt.Println("  seq=1001 (填满间隙，Submit 返回完整快照)")
 	if result != nil {
 		fmt.Printf("  重组: %q\n", string(result.ClientBytes))
 	}

@@ -1,6 +1,7 @@
 package tcpstream
 
 import (
+	"bytes"
 	"net"
 	"testing"
 	"time"
@@ -340,4 +341,152 @@ func TestStreamTimeout(t *testing.T) {
 	if r.Stats() != 0 {
 		t.Errorf("Stats() after timeout = %d, want 0", r.Stats())
 	}
+}
+
+func feedPacket(seq uint32, flags uint8, payload []byte) *packet.Packet {
+	return makeTCPPacket("192.0.2.1", "192.0.2.2", 1234, 80, seq, flags, payload)
+}
+
+func TestQueuedPayloadOwnershipAndWrap(t *testing.T) {
+	r := New()
+	defer r.Close()
+	r.Submit(feedPacket(0xfffffffd, layers.TCPSyn, nil))
+	data := []byte("cd")
+	r.Submit(feedPacket(0, layers.TCPAck, data))
+	data[0] = 'X'
+	got := r.Submit(feedPacket(0xfffffffe, layers.TCPAck, []byte("ab")))
+	if got == nil || string(got.ClientBytes) != "abcd" {
+		t.Fatalf("got %+v", got)
+	}
+	got.ClientBytes[0] = 'Y'
+	if string(r.ReadStream(got.ID).ClientBytes) != "abcd" {
+		t.Fatal("snapshot aliases stream")
+	}
+}
+
+func TestLinkHeaderACK(t *testing.T) {
+	r := New()
+	defer r.Close()
+	p := feedPacket(1, layers.TCPAck, nil).Insert(layers.NewEthernet())
+	_ = p.First().Set("src", "00:01:02:03:04:05")
+	_ = p.First().Set("dst", "00:01:02:03:04:06")
+	if _, err := p.Build(); err != nil {
+		t.Fatal(err)
+	}
+	if r.Submit(p) != nil || r.Stats() != 0 {
+		t.Fatal("link header produced phantom payload")
+	}
+}
+
+func TestSynWithDataAndReset(t *testing.T) {
+	r := New()
+	defer r.Close()
+	r.Submit(feedPacket(10, layers.TCPSyn, []byte("abc")))
+	got := r.Submit(feedPacket(14, layers.TCPAck, []byte("d")))
+	if got == nil || string(got.ClientBytes) != "abcd" {
+		t.Fatalf("got %+v", got)
+	}
+	r.Submit(feedPacket(15, layers.TCPRst|layers.TCPSyn, nil))
+	if r.Stats() != 0 {
+		t.Fatal("RST did not remove stream")
+	}
+}
+
+func TestAddBidirectional(t *testing.T) {
+	r := New(WithMaxStreams(1))
+	defer r.Close()
+	r.Add(feedPacket(10, layers.TCPSyn|layers.TCPAck, nil))
+	r.Add(feedPacket(11, layers.TCPAck, []byte("reply")))
+	p := makeTCPPacket("192.0.2.2", "192.0.2.1", 80, 1234, 55, layers.TCPAck, []byte("request"))
+	got := r.Submit(p)
+	if got == nil || got.Direction != DirClientToServer || string(got.ClientBytes) != "request" || string(got.ServerBytes) != "reply" {
+		t.Fatalf("unexpected snapshot %+v", got)
+	}
+	got = r.Submit(feedPacket(16, layers.TCPFin, nil))
+	if got == nil || got.Direction != DirServerToClient {
+		t.Fatalf("unexpected FIN snapshot %+v", got)
+	}
+	r.Add(feedPacket(16, layers.TCPRst, nil))
+	if r.ReadStream(got.ID) != nil {
+		t.Fatal("stream retained after RST")
+	}
+}
+
+func TestQueuedRetransmissions(t *testing.T) {
+	var h halfStream
+	for range 100 {
+		if !h.insert(3, []byte("def")) {
+			t.Fatal("retransmission counted toward limit")
+		}
+	}
+	h.insert(3, []byte("DEFgh"))
+	h.insert(5, []byte("fghij"))
+	if len(h.pending) != 1 {
+		t.Fatalf("duplicate blocks: %d", len(h.pending))
+	}
+	h.insert(0, []byte("abcd"))
+	if h.buf.String() != "abcdefghij" || len(h.pending) != 0 {
+		t.Fatalf("got %q, queued blocks %d", h.buf.String(), len(h.pending))
+	}
+}
+
+func TestConcurrentStreamSnapshots(t *testing.T) {
+	r := New(WithStreamTimeout(0))
+	defer r.Close()
+	r.Add(feedPacket(0, layers.TCPSyn, nil))
+	id := r.StreamIDs()[0]
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 1; i <= 256; i++ {
+			r.Add(feedPacket(uint32(i), layers.TCPAck, []byte{byte(i)}))
+		}
+	}()
+	for range 256 {
+		got := r.ReadStream(id)
+		for i, c := range got.ClientBytes {
+			if c != byte(i+1) {
+				t.Fatalf("bad byte at %d", i)
+			}
+			got.ClientBytes[i] = 0
+		}
+	}
+	<-done
+	if got := r.ReadStream(id); len(got.ClientBytes) != 256 || got.ClientBytes[0] != 1 {
+		t.Fatal("snapshot modified shared state")
+	}
+	r.Close()
+}
+
+// Compare each contiguous prefix with a byte-level reference. The small
+// sequence space forces gaps, retransmissions and overlapping ranges.
+func FuzzStreamPrefix(f *testing.F) {
+	f.Add([]byte{5, 9, 3, 6, 0, 4, 8, 9})
+	f.Add([]byte{254, 0, 0, 255})
+	f.Fuzz(func(t *testing.T, segments []byte) {
+		const base uint32 = 0xffffff80
+		var payload [256 * 13]byte
+		for i := range payload {
+			payload[i] = byte(i)
+		}
+		var seen [256 * 13]bool
+		h := halfStream{base: base, started: true}
+		prefix := 0
+		for i := 1; i < min(1024, len(segments)); i += 2 {
+			start := int(segments[i-1]) * 13
+			end := min(len(payload), start+1+13*int(segments[i]))
+			if !h.insert(base+uint32(start), payload[start:end]) {
+				t.Fatal("small stream rejected")
+			}
+			for j := start; j < end; j++ {
+				seen[j] = true
+			}
+			for prefix < len(seen) && seen[prefix] {
+				prefix++
+			}
+			if !bytes.Equal(h.buf.Bytes(), payload[:prefix]) {
+				t.Fatalf("segment %d: got %d bytes, expected prefix %d", i/2, h.buf.Len(), prefix)
+			}
+		}
+	})
 }
