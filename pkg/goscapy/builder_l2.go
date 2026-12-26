@@ -2,20 +2,15 @@ package goscapy
 
 import (
 	"github.com/smallnest/goscapy/pkg/layers/dot1q"
-	"github.com/smallnest/goscapy/pkg/packet"
 )
 
 // Dot1QBuilder builds 802.1Q VLAN tag layers.
-type Dot1QBuilder struct {
-	layer *packet.Layer
-}
+type Dot1QBuilder struct{ stackBuilder }
 
 // NewDot1Q creates a Dot1Q VLAN tag builder with default 802.1Q TPID.
 func NewDot1Q() *Dot1QBuilder {
-	return &Dot1QBuilder{layer: dot1q.NewDot1QLayer()}
+	return &Dot1QBuilder{stackBuilder{dot1q.NewDot1QLayer()}}
 }
-
-func (b *Dot1QBuilder) Layer() *packet.Layer { return b.layer }
 
 // VID sets the VLAN ID (12 bits, 0-4095).
 func (b *Dot1QBuilder) VID(vid uint16) *Dot1QBuilder {
@@ -56,10 +51,4 @@ func (b *Dot1QBuilder) Type(etype uint16) *Dot1QBuilder {
 func (b *Dot1QBuilder) TPID(tpid uint16) *Dot1QBuilder {
 	_ = b.layer.Set("tpid", tpid)
 	return b
-}
-
-// Over stacks an upper layer on top of this Dot1Q layer and returns a PacketBuilder.
-func (b *Dot1QBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
 }

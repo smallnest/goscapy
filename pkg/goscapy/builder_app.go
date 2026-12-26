@@ -10,20 +10,15 @@ import (
 	"github.com/smallnest/goscapy/pkg/layers/ntp"
 	"github.com/smallnest/goscapy/pkg/layers/radius"
 	layerstls "github.com/smallnest/goscapy/pkg/layers/tls"
-	"github.com/smallnest/goscapy/pkg/packet"
 )
 
 // DNSBuilder builds DNS message layers.
-type DNSBuilder struct {
-	layer *packet.Layer
-}
+type DNSBuilder struct{ stackBuilder }
 
 // NewDNS creates a DNS message builder with default query header (RD=1).
 func NewDNS() *DNSBuilder {
-	return &DNSBuilder{layer: dns.NewDNS()}
+	return &DNSBuilder{stackBuilder{dns.NewDNS()}}
 }
-
-func (b *DNSBuilder) Layer() *packet.Layer { return b.layer }
 
 // ID sets the DNS transaction ID.
 func (b *DNSBuilder) ID(id uint16) *DNSBuilder {
@@ -74,23 +69,13 @@ func (b *DNSBuilder) Questions(qs []dns.DNSQuestion) *DNSBuilder {
 	return b
 }
 
-// Over stacks an upper layer on top of this DNS layer and returns a PacketBuilder.
-func (b *DNSBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
-}
-
 // DHCPBuilder builds DHCP message layers.
-type DHCPBuilder struct {
-	layer *packet.Layer
-}
+type DHCPBuilder struct{ stackBuilder }
 
 // NewDHCP creates a DHCP message builder with default BOOTREQUEST header.
 func NewDHCP() *DHCPBuilder {
-	return &DHCPBuilder{layer: dhcp.NewDHCP()}
+	return &DHCPBuilder{stackBuilder{dhcp.NewDHCP()}}
 }
-
-func (b *DHCPBuilder) Layer() *packet.Layer { return b.layer }
 
 // Op sets the BOOTP operation (BOOTREQUEST=1, BOOTREPLY=2).
 func (b *DHCPBuilder) Op(op uint8) *DHCPBuilder {
@@ -147,23 +132,13 @@ func (b *DHCPBuilder) MessageType(mt uint8) *DHCPBuilder {
 	return b
 }
 
-// Over stacks an upper layer on top of this DHCP layer and returns a PacketBuilder.
-func (b *DHCPBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
-}
-
 // HTTPBuilder builds HTTP message layers.
-type HTTPBuilder struct {
-	layer *packet.Layer
-}
+type HTTPBuilder struct{ stackBuilder }
 
 // NewHTTP creates an HTTP message builder.
 func NewHTTP() *HTTPBuilder {
-	return &HTTPBuilder{layer: layershttp.NewHTTP()}
+	return &HTTPBuilder{stackBuilder{layershttp.NewHTTP()}}
 }
-
-func (b *HTTPBuilder) Layer() *packet.Layer { return b.layer }
 
 // Request builds a raw HTTP request and sets it as the layer data.
 func (b *HTTPBuilder) Request(method, path string, headers map[string]string, body []byte) *HTTPBuilder {
@@ -196,23 +171,13 @@ func (b *HTTPBuilder) Raw(data []byte) *HTTPBuilder {
 	return b
 }
 
-// Over stacks an upper layer on top of this HTTP layer and returns a PacketBuilder.
-func (b *HTTPBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
-}
-
 // NTPBuilder builds NTP protocol layers.
-type NTPBuilder struct {
-	layer *packet.Layer
-}
+type NTPBuilder struct{ stackBuilder }
 
 // NewNTP creates an NTP layer builder.
 func NewNTP() *NTPBuilder {
-	return &NTPBuilder{layer: ntp.NewNTP()}
+	return &NTPBuilder{stackBuilder{ntp.NewNTP()}}
 }
-
-func (b *NTPBuilder) Layer() *packet.Layer { return b.layer }
 
 // LVM sets the LI/VN/Mode byte directly.
 func (b *NTPBuilder) LVM(val uint8) *NTPBuilder {
@@ -286,23 +251,13 @@ func (b *NTPBuilder) XmitTimestamp(ts uint64) *NTPBuilder {
 	return b
 }
 
-// Over stacks an upper layer on top of this NTP layer and returns a PacketBuilder.
-func (b *NTPBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
-}
-
 // TLSBuilder builds TLS record layers.
-type TLSBuilder struct {
-	layer *packet.Layer
-}
+type TLSBuilder struct{ stackBuilder }
 
 // NewTLS creates a TLS record builder.
 func NewTLS() *TLSBuilder {
-	return &TLSBuilder{layer: layerstls.NewTLS()}
+	return &TLSBuilder{stackBuilder{layerstls.NewTLS()}}
 }
-
-func (b *TLSBuilder) Layer() *packet.Layer { return b.layer }
 
 // ContentType sets the content type (20=CCS, 21=Alert, 22=Handshake, 23=App).
 func (b *TLSBuilder) ContentType(ct uint8) *TLSBuilder {
@@ -342,23 +297,13 @@ func (b *TLSBuilder) Alert(level, desc uint8) *TLSBuilder {
 	return b
 }
 
-// Over stacks an upper layer on top of this TLS layer.
-func (b *TLSBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
-}
-
 // RADIUSBuilder builds RADIUS protocol layers.
-type RADIUSBuilder struct {
-	layer *packet.Layer
-}
+type RADIUSBuilder struct{ stackBuilder }
 
 // NewRADIUS creates a RADIUS layer builder with Access-Request defaults.
 func NewRADIUS() *RADIUSBuilder {
-	return &RADIUSBuilder{layer: radius.NewRADIUS()}
+	return &RADIUSBuilder{stackBuilder{radius.NewRADIUS()}}
 }
-
-func (b *RADIUSBuilder) Layer() *packet.Layer { return b.layer }
 
 // Code sets the RADIUS message code (1=Access-Request, 2=Access-Accept, etc.).
 func (b *RADIUSBuilder) Code(code uint8) *RADIUSBuilder {
@@ -384,23 +329,13 @@ func (b *RADIUSBuilder) AVPs(data []byte) *RADIUSBuilder {
 	return b
 }
 
-// Over stacks an upper layer on top of this RADIUS layer.
-func (b *RADIUSBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
-}
-
 // LDAPBuilder builds LDAP protocol layers.
-type LDAPBuilder struct {
-	layer *packet.Layer
-}
+type LDAPBuilder struct{ stackBuilder }
 
 // NewLDAP creates an LDAP layer builder.
 func NewLDAP() *LDAPBuilder {
-	return &LDAPBuilder{layer: ldap.NewLDAP()}
+	return &LDAPBuilder{stackBuilder{ldap.NewLDAP()}}
 }
-
-func (b *LDAPBuilder) Layer() *packet.Layer { return b.layer }
 
 // Payload sets the raw BER-encoded LDAP message payload.
 func (b *LDAPBuilder) Payload(data []byte) *LDAPBuilder {
@@ -420,23 +355,13 @@ func (b *LDAPBuilder) SearchRequest(msgID int, baseDN string, scope, derefAliase
 	return b
 }
 
-// Over stacks an upper layer on top of this LDAP layer.
-func (b *LDAPBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
-}
-
 // KerberosBuilder builds Kerberos protocol layers.
-type KerberosBuilder struct {
-	layer *packet.Layer
-}
+type KerberosBuilder struct{ stackBuilder }
 
 // NewKerberos creates a Kerberos layer builder.
 func NewKerberos() *KerberosBuilder {
-	return &KerberosBuilder{layer: kerberos.NewKerberos()}
+	return &KerberosBuilder{stackBuilder{kerberos.NewKerberos()}}
 }
-
-func (b *KerberosBuilder) Layer() *packet.Layer { return b.layer }
 
 // Payload sets the raw BER-encoded Kerberos message payload.
 func (b *KerberosBuilder) Payload(data []byte) *KerberosBuilder {
@@ -448,10 +373,4 @@ func (b *KerberosBuilder) Payload(data []byte) *KerberosBuilder {
 func (b *KerberosBuilder) ASREQ(realm string, cname, sname kerberos.PrincipalName) *KerberosBuilder {
 	_ = b.layer.Set("payload", kerberos.BuildASREQ(realm, cname, sname))
 	return b
-}
-
-// Over stacks an upper layer on top of this Kerberos layer.
-func (b *KerberosBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
 }

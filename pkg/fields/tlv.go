@@ -46,13 +46,19 @@ func ParseTLV(data []byte) ([]TLVOption, error) {
 // The End-of-Options marker (type=0) is NOT automatically appended; callers
 // should append it explicitly if their protocol requires it.
 func BuildTLV(opts []TLVOption) []byte {
-	var buf bytes.Buffer
-	for _, o := range opts {
-		buf.WriteByte(o.Type)
-		buf.WriteByte(o.Length)
-		buf.Write(o.Value)
+	if len(opts) == 0 {
+		return nil
 	}
-	return buf.Bytes()
+	size := 0
+	for _, o := range opts {
+		size += 2 + len(o.Value)
+	}
+	buf := make([]byte, 0, size)
+	for _, o := range opts {
+		buf = append(buf, o.Type, o.Length)
+		buf = append(buf, o.Value...)
+	}
+	return buf
 }
 
 // Nested parses this option's Value as nested TLV options.

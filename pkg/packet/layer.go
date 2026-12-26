@@ -1,8 +1,9 @@
 package packet
 
 import (
-	"bytes"
 	"fmt"
+	"io"
+	"maps"
 
 	"github.com/smallnest/goscapy/pkg/fields"
 )
@@ -80,27 +81,13 @@ func (l *Layer) SetField(idx int, val any) error {
 
 // Values returns a copy of the current field values.
 func (l *Layer) Values() map[string]any {
-	cp := make(map[string]any, len(l.values))
-	for k, v := range l.values {
-		cp[k] = v
-	}
-	return cp
+	return maps.Clone(l.values)
 }
 
-// Copy returns a deep copy of the layer: the field definitions are shared
-// (they are immutable), but the values map is duplicated so the copy can be
-// mutated independently. This is used by fragmentation, which produces many
-// packets sharing the same header template.
+// Copy duplicates the field map. Definitions and reference-valued fields
+// (such as payload slices) are shared.
 func (l *Layer) Copy() *Layer {
-	cp := &Layer{
-		proto:  l.proto,
-		fields: l.fields,
-		values: make(map[string]any, len(l.values)),
-	}
-	for k, v := range l.values {
-		cp.values[k] = v
-	}
-	return cp
+	return &Layer{proto: l.proto, fields: l.fields, values: l.Values()}
 }
 
 // FindField finds a field definition by name, returning nil if not found.
@@ -154,6 +141,9 @@ func (l *Layer) ParseFields(data []byte) (int, error) {
 		if err != nil {
 			return offset, fmt.Errorf("packet: layer %s field %s: %w", l.proto, f.Name(), err)
 		}
+		if consumed < 0 || consumed > len(data)-offset {
+			return offset, fmt.Errorf("packet: %s.%s consumed invalid length %d", l.proto, f.Name(), consumed)
+		}
 		l.values[f.Name()] = val
 		offset += consumed
 	}
@@ -163,32 +153,17 @@ func (l *Layer) ParseFields(data []byte) (int, error) {
 
 // SerializeFields packs all active fields into bytes in definition order.
 // ConditionalField values are only included if Active() returns true.
-// This is the naive serialization used as the first pass of Build.
 func (l *Layer) SerializeFields() ([]byte, error) {
-	var buf bytes.Buffer
-	for _, f := range l.fields {
-		// Skip inactive conditional fields.
-		if cf, ok := f.(*fields.ConditionalField); ok {
-			if !cf.Active(l.values) {
-				continue
-			}
-		}
-		val, exists := l.values[f.Name()]
-		if !exists {
-			continue
-		}
-		b, err := f.Pack(val)
-		if err != nil {
-			return nil, fmt.Errorf("packet: layer %s field %s: %w", l.proto, f.Name(), err)
-		}
-		buf.Write(b)
+	buf := make([]byte, l.WireSize())
+	n, err := l.SerializeInto(buf)
+	if err != nil || n == 0 {
+		return nil, err
 	}
-	return buf.Bytes(), nil
+	return buf[:n], nil
 }
 
 // SerializeInto packs all active fields directly into the provided buffer.
-// Returns the number of bytes written. No heap allocations.
-// The caller must ensure buf has sufficient capacity (use layerWireSize to compute).
+// Returns the number of bytes written. Use WireSize to size the buffer.
 func (l *Layer) SerializeInto(buf []byte) (int, error) {
 	offset := 0
 	for _, f := range l.fields {
@@ -210,6 +185,9 @@ func (l *Layer) SerializeInto(buf []byte) (int, error) {
 			if err != nil {
 				return offset, fmt.Errorf("packet: layer %s field %s: %w", l.proto, f.Name(), err)
 			}
+			if len(b) > len(buf)-offset {
+				return offset, io.ErrShortBuffer
+			}
 			copy(buf[offset:], b)
 			offset += len(b)
 			continue
@@ -217,6 +195,9 @@ func (l *Layer) SerializeInto(buf []byte) (int, error) {
 		n, err := pi.PackInto(buf[offset:], val)
 		if err != nil {
 			return offset, fmt.Errorf("packet: layer %s field %s: %w", l.proto, f.Name(), err)
+		}
+		if n < 0 || n > len(buf)-offset {
+			return offset, io.ErrShortBuffer
 		}
 		offset += n
 	}
@@ -248,8 +229,11 @@ func (l *Layer) WireSize() int {
 		case []byte:
 			total += len(v)
 		default:
-			// For other variable types (e.g. []TCPOption), serialize to measure.
-			// This is rare and only happens during size computation.
+			// Structured fields can report their encoded size without packing.
+			if s, ok := f.(interface{ PackedSize(any) int }); ok {
+				total += s.PackedSize(val)
+				continue
+			}
 			b, _ := f.Pack(val)
 			total += len(b)
 		}

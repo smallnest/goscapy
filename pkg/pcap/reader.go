@@ -3,9 +3,11 @@
 package pcap
 
 import (
+	"bufio"
 	"encoding/binary"
 	"fmt"
 	"io"
+	"os"
 	"time"
 
 	"github.com/smallnest/goscapy/pkg/packet"
@@ -58,6 +60,8 @@ func (r *PacketRecord) Packet() (*packet.Packet, error) {
 // Reader reads packets from a pcap or pcapng file.
 type Reader struct {
 	r          io.Reader
+	header     [16]byte
+	pending    *pcapngBlockHeader
 	byteOrder  binary.ByteOrder
 	linkType   uint32
 	snapLen    uint32
@@ -73,9 +77,23 @@ type pcapngInterface struct {
 	snapLen  uint32
 }
 
+const (
+	readerBufferSize    = 64 << 10
+	maxPreallocatedRead = 1 << 20
+)
+
 // NewReader creates a Reader from an io.Reader. It auto-detects pcap vs pcapng
 // format from the magic number / block type.
 func NewReader(r io.Reader) (*Reader, error) {
+	if r == nil {
+		return nil, fmt.Errorf("pcap: nil reader")
+	}
+	// Amortize filesystem reads without adding a second buffer for memory
+	// readers or reading ahead on a stream owned by the caller.
+	if _, ok := r.(*os.File); ok {
+		r = bufio.NewReaderSize(r, readerBufferSize)
+	}
+
 	var magic [4]byte
 	if _, err := io.ReadFull(r, magic[:]); err != nil {
 		return nil, fmt.Errorf("pcap: read magic: %w", err)
@@ -92,13 +110,7 @@ func NewReader(r io.Reader) (*Reader, error) {
 	case magicNanosecondsBig:
 		return newPcapReader(r, binary.BigEndian, true)
 	case blockTypeSHB:
-		return newPcapngReader(r, magic[:])
-	}
-
-	// Check big-endian SHB.
-	mBig := binary.BigEndian.Uint32(magic[:])
-	if mBig == blockTypeSHB {
-		return newPcapngReader(r, magic[:])
+		return newPcapngReader(r)
 	}
 
 	return nil, fmt.Errorf("pcap: unrecognized file format (magic: %08x)", m)
@@ -142,7 +154,7 @@ func (rd *Reader) Packets(errp *error) <-chan *PacketRecord {
 func newPcapReader(r io.Reader, order binary.ByteOrder, nano bool) (*Reader, error) {
 	// Read remaining global header (24 bytes total, 4 already consumed for magic).
 	var hdr [20]byte
-	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+	if err := readExact(r, hdr[:]); err != nil {
 		return nil, fmt.Errorf("pcap: read global header: %w", err)
 	}
 
@@ -160,9 +172,12 @@ func newPcapReader(r io.Reader, order binary.ByteOrder, nano bool) (*Reader, err
 }
 
 func (rd *Reader) readPcapPacket() (*PacketRecord, error) {
-	var hdr [16]byte
+	hdr := rd.header[:]
 	if _, err := io.ReadFull(rd.r, hdr[:]); err != nil {
-		return nil, err
+		if err == io.EOF {
+			return nil, io.EOF
+		}
+		return nil, fmt.Errorf("pcap: read packet header: %w", err)
 	}
 
 	tsSec := rd.byteOrder.Uint32(hdr[0:4])
@@ -170,12 +185,15 @@ func (rd *Reader) readPcapPacket() (*PacketRecord, error) {
 	captureLen := rd.byteOrder.Uint32(hdr[8:12])
 	origLen := rd.byteOrder.Uint32(hdr[12:16])
 
-	if captureLen > 0x100000 {
-		return nil, fmt.Errorf("pcap: suspiciously large capture length %d", captureLen)
+	if rd.snapLen != 0 && captureLen > rd.snapLen {
+		return nil, fmt.Errorf("pcap: capture length %d exceeds snap length %d", captureLen, rd.snapLen)
+	}
+	if origLen < captureLen {
+		return nil, fmt.Errorf("pcap: original length %d is less than capture length %d", origLen, captureLen)
 	}
 
-	data := make([]byte, captureLen)
-	if _, err := io.ReadFull(rd.r, data); err != nil {
+	data, err := readPacketData(rd.r, captureLen)
+	if err != nil {
 		return nil, fmt.Errorf("pcap: read packet data: %w", err)
 	}
 
@@ -195,243 +213,327 @@ func (rd *Reader) readPcapPacket() (*PacketRecord, error) {
 	}, nil
 }
 
+func readPacketData(r io.Reader, n uint32) ([]byte, error) {
+	if n == 0 {
+		return []byte{}, nil
+	}
+	if uint64(n) > uint64(^uint(0)>>1) {
+		return nil, fmt.Errorf("packet length %d exceeds platform limit", n)
+	}
+
+	// Do not allocate a full packet based on an untrusted length alone.
+	if n > maxPreallocatedRead {
+		data, err := io.ReadAll(io.LimitReader(r, int64(n)))
+		if err == nil && len(data) != int(n) {
+			err = io.ErrUnexpectedEOF
+		}
+		return data, err
+	}
+	data := make([]byte, n)
+	return data, readExact(r, data)
+}
+
+func discardExact(r io.Reader, n uint32) error {
+	if n == 0 {
+		return nil
+	}
+	if _, err := io.CopyN(io.Discard, r, int64(n)); err != nil {
+		if err == io.EOF {
+			return io.ErrUnexpectedEOF
+		}
+		return err
+	}
+	return nil
+}
+
+func readExact(r io.Reader, p []byte) error {
+	_, err := io.ReadFull(r, p)
+	if err == io.EOF {
+		return io.ErrUnexpectedEOF
+	}
+	return err
+}
+
 // --- pcapng format ---
 
-func newPcapngReader(r io.Reader, firstBytes []byte) (*Reader, error) {
+func newPcapngReader(r io.Reader) (*Reader, error) {
 	rd := &Reader{
 		r:        r,
 		isPcapng: true,
 	}
 
-	// Parse Section Header Block. We already read the first 4 bytes (block type).
-	// Read byte order magic + rest of SHB.
-	var shbHeader [8]byte // block total length (4) + byte order magic (4)
-	if _, err := io.ReadFull(r, shbHeader[:]); err != nil {
+	// The block type was consumed while detecting the file format.
+	var rawLen [4]byte
+	if _, err := io.ReadFull(r, rawLen[:]); err != nil {
 		return nil, fmt.Errorf("pcap: read SHB header: %w", err)
 	}
-
-	blockLen := binary.LittleEndian.Uint32(shbHeader[0:4])
-	bom := binary.LittleEndian.Uint32(shbHeader[4:8])
-
-	switch bom {
-	case 0x1A2B3C4D:
-		rd.byteOrder = binary.LittleEndian
-	case 0x4D3C2B1A:
-		rd.byteOrder = binary.BigEndian
-		blockLen = binary.BigEndian.Uint32(shbHeader[0:4])
-	default:
-		return nil, fmt.Errorf("pcap: invalid pcapng byte order magic: %08x", bom)
-	}
-
-	// Skip the rest of SHB (version + section length + options + trailing length).
-	// We already read: block_type(4) + block_total_length(4) + byte_order_magic(4) = 12 bytes.
-	remaining := int(blockLen) - 12
-	if remaining > 0 {
-		if _, err := io.ReadFull(r, make([]byte, remaining)); err != nil {
-			return nil, fmt.Errorf("pcap: skip SHB body: %w", err)
-		}
-	}
-
-	_ = firstBytes // already consumed
-
-	// Eagerly parse IDB blocks that follow the SHB so LinkType() works
-	// before the first ReadPacket call.
-	if err := rd.parsePcapngMetadata(); err != nil {
+	if err := rd.finishPcapngSHB(rawLen); err != nil {
 		return nil, err
 	}
 
+	// Read through metadata for LinkType, leaving the packet body unread.
+	header, err := rd.nextPacketBlock()
+	if err == nil {
+		rd.pending = &header
+	} else if err != io.EOF {
+		return nil, err
+	}
 	return rd, nil
 }
 
-// parsePcapngMetadata reads blocks until it encounters a non-metadata block
-// (i.e., not SHB/IDB). It uses a peekReader to avoid consuming packet data.
-func (rd *Reader) parsePcapngMetadata() error {
-	pr := &peekReader{r: rd.r}
+type pcapngBlockHeader struct {
+	typ      uint32
+	rawLen   [4]byte
+	totalLen uint32
+	isSHB    bool
+}
 
+func (rd *Reader) readPcapngBlockHeader() (pcapngBlockHeader, error) {
+	var raw [8]byte
+	if _, err := io.ReadFull(rd.r, raw[:]); err != nil {
+		if err == io.EOF {
+			return pcapngBlockHeader{}, io.EOF
+		}
+		return pcapngBlockHeader{}, fmt.Errorf("pcap: read block header: %w", err)
+	}
+	var header pcapngBlockHeader
+	if isSHB(raw[:4]) {
+		header.isSHB = true
+		copy(header.rawLen[:], raw[4:8])
+		return header, nil
+	}
+	header.typ = rd.byteOrder.Uint32(raw[0:4])
+	header.totalLen = rd.byteOrder.Uint32(raw[4:8])
+	if err := validatePcapngBlockLen(header.totalLen, 12); err != nil {
+		return pcapngBlockHeader{}, err
+	}
+	return header, nil
+}
+
+func validatePcapngBlockLen(n, min uint32) error {
+	if n < min {
+		return fmt.Errorf("pcap: invalid block length %d", n)
+	}
+	if n%4 != 0 {
+		return fmt.Errorf("pcap: block length %d is not 4-byte aligned", n)
+	}
+	return nil
+}
+
+func isSHB(b []byte) bool {
+	return len(b) >= 4 && b[0] == 0x0a && b[1] == 0x0d && b[2] == 0x0d && b[3] == 0x0a
+}
+
+func (rd *Reader) finishPcapngSHB(rawLen [4]byte) error {
+	var fixed [16]byte
+	if err := readExact(rd.r, fixed[:]); err != nil {
+		return fmt.Errorf("pcap: read SHB: %w", err)
+	}
+
+	var order binary.ByteOrder
+	switch binary.LittleEndian.Uint32(fixed[0:4]) {
+	case 0x1A2B3C4D:
+		order = binary.LittleEndian
+	case 0x4D3C2B1A:
+		order = binary.BigEndian
+	default:
+		return fmt.Errorf("pcap: invalid pcapng byte order magic: %08x", binary.LittleEndian.Uint32(fixed[0:4]))
+	}
+	rd.byteOrder = order
+
+	totalLen := order.Uint32(rawLen[:])
+	if err := validatePcapngBlockLen(totalLen, 28); err != nil {
+		return err
+	}
+	if major := order.Uint16(fixed[4:6]); major != 1 {
+		return fmt.Errorf("pcap: unsupported pcapng version %d", major)
+	}
+
+	if err := discardExact(rd.r, totalLen-28); err != nil {
+		return fmt.Errorf("pcap: skip SHB body: %w", err)
+	}
+	if err := rd.readPcapngTrailingLen(totalLen); err != nil {
+		return err
+	}
+	rd.interfaces = nil
+	rd.linkType = 0
+	rd.snapLen = 0
+	return nil
+}
+
+func (rd *Reader) readPcapngTrailingLen(totalLen uint32) error {
+	var b [4]byte
+	if err := readExact(rd.r, b[:]); err != nil {
+		return fmt.Errorf("pcap: read trailing length: %w", err)
+	}
+	if got := rd.byteOrder.Uint32(b[:]); got != totalLen {
+		return fmt.Errorf("pcap: block lengths differ: leading %d, trailing %d", totalLen, got)
+	}
+	return nil
+}
+
+func (rd *Reader) nextPacketBlock() (pcapngBlockHeader, error) {
 	for {
-		var blockHeader [8]byte
-		if _, err := io.ReadFull(pr, blockHeader[:]); err != nil {
-			if err == io.EOF || err == io.ErrUnexpectedEOF {
-				rd.r = pr
-				return nil
+		h, err := rd.readPcapngBlockHeader()
+		if err != nil {
+			return h, err
+		}
+		switch {
+		case h.isSHB:
+			err = rd.finishPcapngSHB(h.rawLen)
+		case h.typ == blockTypeIDB:
+			err = rd.readPcapngIDB(h.totalLen)
+		case h.typ == blockTypeEPB || h.typ == blockTypeSPB:
+			return h, nil
+		default:
+			if err = discardExact(rd.r, h.totalLen-12); err == nil {
+				err = rd.readPcapngTrailingLen(h.totalLen)
 			}
-			return err
 		}
-
-		blockType := rd.byteOrder.Uint32(blockHeader[0:4])
-		blockLen := rd.byteOrder.Uint32(blockHeader[4:8])
-
-		if blockLen < 12 {
-			// Push back header and let readPcapngPacket handle it.
-			pr.pushBack(blockHeader[:])
-			rd.r = pr
-			return nil
-		}
-
-		// If this is not a metadata block, push it back.
-		if blockType != blockTypeSHB && blockType != blockTypeIDB {
-			pr.pushBack(blockHeader[:])
-			rd.r = pr
-			return nil
-		}
-
-		bodyLen := int(blockLen) - 12
-		body := make([]byte, bodyLen)
-		if _, err := io.ReadFull(pr, body); err != nil {
-			return fmt.Errorf("pcap: read IDB body: %w", err)
-		}
-
-		var trailing [4]byte
-		if _, err := io.ReadFull(pr, trailing[:]); err != nil {
-			return fmt.Errorf("pcap: read IDB trailing: %w", err)
-		}
-
-		if blockType == blockTypeIDB {
-			if len(body) < 8 {
-				return fmt.Errorf("pcap: IDB too short")
-			}
-			lt := rd.byteOrder.Uint32(body[0:4]) & 0xFFFF
-			snap := rd.byteOrder.Uint32(body[4:8])
-			rd.interfaces = append(rd.interfaces, pcapngInterface{
-				linkType: lt,
-				snapLen:  snap,
-			})
-			if rd.linkType == 0 {
-				rd.linkType = lt
-			}
+		if err != nil {
+			return h, err
 		}
 	}
-}
-
-// peekReader wraps an io.Reader and allows pushing back unread data.
-type peekReader struct {
-	r   io.Reader
-	buf []byte
-}
-
-func (p *peekReader) Read(b []byte) (int, error) {
-	if len(p.buf) > 0 {
-		n := copy(b, p.buf)
-		p.buf = p.buf[n:]
-		return n, nil
-	}
-	return p.r.Read(b)
-}
-
-func (p *peekReader) pushBack(data []byte) {
-	p.buf = append(data, p.buf...)
 }
 
 func (rd *Reader) readPcapngPacket() (*PacketRecord, error) {
-	for {
-		var blockHeader [8]byte
-		if _, err := io.ReadFull(rd.r, blockHeader[:]); err != nil {
+	var h pcapngBlockHeader
+	if rd.pending != nil {
+		h = *rd.pending
+		rd.pending = nil
+	} else {
+		var err error
+		h, err = rd.nextPacketBlock()
+		if err != nil {
 			return nil, err
 		}
-
-		blockType := rd.byteOrder.Uint32(blockHeader[0:4])
-		blockLen := rd.byteOrder.Uint32(blockHeader[4:8])
-
-		if blockLen < 12 {
-			return nil, fmt.Errorf("pcap: invalid block length %d", blockLen)
-		}
-
-		// Body length = blockLen - 12 (block_type + block_total_length + trailing block_total_length)
-		bodyLen := int(blockLen) - 12
-		if bodyLen < 0 {
-			return nil, fmt.Errorf("pcap: block body length underflow")
-		}
-
-		body := make([]byte, bodyLen)
-		if _, err := io.ReadFull(rd.r, body); err != nil {
-			return nil, fmt.Errorf("pcap: read block body: %w", err)
-		}
-
-		// Read trailing block total length.
-		var trailing [4]byte
-		if _, err := io.ReadFull(rd.r, trailing[:]); err != nil {
-			return nil, fmt.Errorf("pcap: read trailing length: %w", err)
-		}
-
-		switch blockType {
-		case blockTypeSHB:
-			// Another section — re-parse (skip for now).
-			rd.interfaces = nil
-			continue
-
-		case blockTypeIDB:
-			if len(body) < 8 {
-				return nil, fmt.Errorf("pcap: IDB too short")
-			}
-			lt := rd.byteOrder.Uint32(body[0:4]) // LinkType (2 bytes) is in lower 16 bits
-			lt = lt & 0xFFFF
-			snap := rd.byteOrder.Uint32(body[4:8])
-			rd.interfaces = append(rd.interfaces, pcapngInterface{
-				linkType: lt,
-				snapLen:  snap,
-			})
-			if rd.linkType == 0 {
-				rd.linkType = lt
-			}
-			continue
-
-		case blockTypeEPB:
-			if len(body) < 20 {
-				return nil, fmt.Errorf("pcap: EPB too short")
-			}
-			ifaceID := rd.byteOrder.Uint32(body[0:4])
-			tsHigh := rd.byteOrder.Uint32(body[4:8])
-			tsLow := rd.byteOrder.Uint32(body[8:12])
-			captureLen := rd.byteOrder.Uint32(body[12:16])
-			origLen := rd.byteOrder.Uint32(body[16:20])
-
-			if int(captureLen) > len(body)-20 {
-				return nil, fmt.Errorf("pcap: EPB capture length %d exceeds body", captureLen)
-			}
-
-			data := make([]byte, captureLen)
-			copy(data, body[20:20+captureLen])
-
-			// Timestamp is in interface-specific resolution (default: microseconds).
-			ts64 := (uint64(tsHigh) << 32) | uint64(tsLow)
-			ts := time.Unix(int64(ts64/1000000), int64((ts64%1000000)*1000))
-
-			linkType := rd.linkType
-			if int(ifaceID) < len(rd.interfaces) {
-				linkType = rd.interfaces[ifaceID].linkType
-			}
-
-			return &PacketRecord{
-				Timestamp:  ts,
-				CaptureLen: captureLen,
-				OrigLen:    origLen,
-				Data:       data,
-				LinkType:   linkType,
-			}, nil
-
-		case blockTypeSPB:
-			if len(body) < 4 {
-				return nil, fmt.Errorf("pcap: SPB too short")
-			}
-			origLen := rd.byteOrder.Uint32(body[0:4])
-			data := body[4:]
-			linkType := rd.linkType
-			if len(rd.interfaces) > 0 {
-				linkType = rd.interfaces[0].linkType
-			}
-			return &PacketRecord{
-				Timestamp:  time.Time{},
-				CaptureLen: uint32(len(data)),
-				OrigLen:    origLen,
-				Data:       data,
-				LinkType:   linkType,
-			}, nil
-
-		default:
-			// Skip unknown block types.
-			continue
-		}
 	}
+	if h.typ == blockTypeEPB {
+		return rd.readPcapngEPB(h.totalLen)
+	}
+	return rd.readPcapngSPB(h.totalLen)
+}
+
+func (rd *Reader) readPcapngIDB(totalLen uint32) error {
+	bodyLen := totalLen - 12
+	if bodyLen < 8 {
+		return fmt.Errorf("pcap: IDB too short")
+	}
+	var fixed [8]byte
+	if err := readExact(rd.r, fixed[:]); err != nil {
+		return fmt.Errorf("pcap: read IDB header: %w", err)
+	}
+	iface := pcapngInterface{
+		linkType: uint32(rd.byteOrder.Uint16(fixed[0:2])),
+		snapLen:  rd.byteOrder.Uint32(fixed[4:8]),
+	}
+	if err := discardExact(rd.r, bodyLen-8); err != nil {
+		return fmt.Errorf("pcap: skip IDB options: %w", err)
+	}
+	if err := rd.readPcapngTrailingLen(totalLen); err != nil {
+		return err
+	}
+	rd.interfaces = append(rd.interfaces, iface)
+	if len(rd.interfaces) == 1 {
+		rd.linkType = iface.linkType
+		rd.snapLen = iface.snapLen
+	}
+	return nil
+}
+
+func (rd *Reader) readPcapngEPB(totalLen uint32) (*PacketRecord, error) {
+	bodyLen := totalLen - 12
+	if bodyLen < 20 {
+		return nil, fmt.Errorf("pcap: EPB too short")
+	}
+	var fixed [20]byte
+	if err := readExact(rd.r, fixed[:]); err != nil {
+		return nil, fmt.Errorf("pcap: read EPB header: %w", err)
+	}
+	ifaceID := rd.byteOrder.Uint32(fixed[0:4])
+	tsHigh := rd.byteOrder.Uint32(fixed[4:8])
+	tsLow := rd.byteOrder.Uint32(fixed[8:12])
+	captureLen := rd.byteOrder.Uint32(fixed[12:16])
+	origLen := rd.byteOrder.Uint32(fixed[16:20])
+	if uint64(ifaceID) >= uint64(len(rd.interfaces)) {
+		return nil, fmt.Errorf("pcap: EPB references unknown interface %d", ifaceID)
+	}
+	if origLen < captureLen {
+		return nil, fmt.Errorf("pcap: EPB original length %d is less than capture length %d", origLen, captureLen)
+	}
+	iface := rd.interfaces[ifaceID]
+	if iface.snapLen != 0 && captureLen > iface.snapLen {
+		return nil, fmt.Errorf("pcap: EPB capture length %d exceeds snap length %d", captureLen, iface.snapLen)
+	}
+
+	paddedLen := (uint64(captureLen) + 3) &^ 3
+	if paddedLen > uint64(bodyLen-20) {
+		return nil, fmt.Errorf("pcap: EPB capture length %d exceeds body", captureLen)
+	}
+	data, err := readPacketData(rd.r, captureLen)
+	if err != nil {
+		return nil, fmt.Errorf("pcap: read EPB packet data: %w", err)
+	}
+	if err := discardExact(rd.r, uint32(uint64(bodyLen-20)-uint64(captureLen))); err != nil {
+		return nil, fmt.Errorf("pcap: skip EPB padding and options: %w", err)
+	}
+	if err := rd.readPcapngTrailingLen(totalLen); err != nil {
+		return nil, err
+	}
+
+	ts64 := (uint64(tsHigh) << 32) | uint64(tsLow)
+	ts := time.Unix(int64(ts64/1_000_000), int64((ts64%1_000_000)*1000))
+	return &PacketRecord{
+		Timestamp:  ts,
+		CaptureLen: captureLen,
+		OrigLen:    origLen,
+		Data:       data,
+		LinkType:   iface.linkType,
+	}, nil
+}
+
+func (rd *Reader) readPcapngSPB(totalLen uint32) (*PacketRecord, error) {
+	bodyLen := totalLen - 12
+	if bodyLen < 4 {
+		return nil, fmt.Errorf("pcap: SPB too short")
+	}
+	var rawOrig [4]byte
+	if err := readExact(rd.r, rawOrig[:]); err != nil {
+		return nil, fmt.Errorf("pcap: read SPB header: %w", err)
+	}
+	origLen := rd.byteOrder.Uint32(rawOrig[:])
+	var iface pcapngInterface
+	if len(rd.interfaces) > 0 {
+		iface = rd.interfaces[0]
+	} else {
+		iface.linkType = rd.linkType
+		iface.snapLen = rd.snapLen
+	}
+	captureLen := origLen
+	if iface.snapLen != 0 && captureLen > iface.snapLen {
+		captureLen = iface.snapLen
+	}
+	paddedLen := (uint64(captureLen) + 3) &^ 3
+	if paddedLen != uint64(bodyLen-4) {
+		return nil, fmt.Errorf("pcap: SPB packet length does not match block body")
+	}
+	data, err := readPacketData(rd.r, captureLen)
+	if err != nil {
+		return nil, fmt.Errorf("pcap: read SPB packet data: %w", err)
+	}
+	if err := discardExact(rd.r, uint32(paddedLen)-captureLen); err != nil {
+		return nil, fmt.Errorf("pcap: skip SPB padding: %w", err)
+	}
+	if err := rd.readPcapngTrailingLen(totalLen); err != nil {
+		return nil, err
+	}
+	return &PacketRecord{
+		Timestamp:  time.Time{},
+		CaptureLen: captureLen,
+		OrigLen:    origLen,
+		Data:       data,
+		LinkType:   iface.linkType,
+	}, nil
 }
 
 // --- Link type to startFn mapping ---
@@ -440,7 +542,7 @@ func linkTypeStartFn(lt uint32) func([]byte) (string, error) {
 	switch lt {
 	case LinkTypeEthernet:
 		return func(_ []byte) (string, error) { return "Ethernet", nil }
-	case LinkTypeRaw, LinkTypeIPv4:
+	case LinkTypeNull, LinkTypeRaw, LinkTypeIPv4:
 		return func(b []byte) (string, error) {
 			if len(b) > 0 && (b[0]>>4) == 6 {
 				return "IPv6", nil
@@ -449,8 +551,6 @@ func linkTypeStartFn(lt uint32) func([]byte) (string, error) {
 		}
 	case LinkTypeIPv6:
 		return func(_ []byte) (string, error) { return "IPv6", nil }
-	case LinkTypeNull:
-		return func(_ []byte) (string, error) { return "IP", nil }
 	default:
 		return func(_ []byte) (string, error) { return "Ethernet", nil }
 	}

@@ -3,6 +3,7 @@
 package http
 
 import (
+	"bytes"
 	"fmt"
 	"strconv"
 	"strings"
@@ -44,16 +45,12 @@ type HTTPResponse struct {
 
 // NewHTTPRequestLayer creates an HTTP layer initialized as a request.
 func NewHTTPRequestLayer() *packet.Layer {
-	return packet.NewLayer("HTTP", []fields.Field{
-		fields.NewStrField("raw", ""),
-	})
+	return NewHTTP()
 }
 
 // NewHTTPResponseLayer creates an HTTP layer initialized as a response.
 func NewHTTPResponseLayer() *packet.Layer {
-	return packet.NewLayer("HTTP", []fields.Field{
-		fields.NewStrField("raw", ""),
-	})
+	return NewHTTP()
 }
 
 // NewHTTP creates an HTTP layer (empty, caller sets raw or structured data).
@@ -385,4 +382,8 @@ func StatusText(code int) string {
 
 func init() {
 	packet.RegisterLayer("HTTP", NewHTTP)
+	packet.RegisterPayloadMatcher("HTTP", func(data []byte) bool {
+		line, _, _ := bytes.Cut(data, []byte("\n"))
+		return bytes.HasPrefix(line, []byte("HTTP/")) || bytes.Contains(line, []byte(" HTTP/"))
+	})
 }

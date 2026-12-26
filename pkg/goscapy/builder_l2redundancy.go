@@ -2,23 +2,18 @@ package goscapy
 
 import (
 	"github.com/smallnest/goscapy/pkg/layers"
-	"github.com/smallnest/goscapy/pkg/packet"
 )
 
 // ---- VRRP ----
 
 // VRRPBuilder builds VRRPv2 advertisement layers.
-type VRRPBuilder struct {
-	layer *packet.Layer
-}
+type VRRPBuilder struct{ stackBuilder }
 
 // NewVRRP creates a VRRPv2 advertisement builder. The checksum is computed
 // automatically during Build.
 func NewVRRP() *VRRPBuilder {
-	return &VRRPBuilder{layer: layers.NewVRRP()}
+	return &VRRPBuilder{stackBuilder{layers.NewVRRP()}}
 }
-
-func (b *VRRPBuilder) Layer() *packet.Layer { return b.layer }
 
 // VRID sets the virtual router identifier.
 func (b *VRRPBuilder) VRID(vrid uint8) *VRRPBuilder {
@@ -39,25 +34,15 @@ func (b *VRRPBuilder) VirtualIP(ip string) *VRRPBuilder {
 	return b
 }
 
-// Over stacks an upper layer on top of this VRRP layer.
-func (b *VRRPBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
-}
-
 // ---- HSRP ----
 
 // HSRPBuilder builds HSRPv1 message layers.
-type HSRPBuilder struct {
-	layer *packet.Layer
-}
+type HSRPBuilder struct{ stackBuilder }
 
 // NewHSRP creates an HSRP message builder (Hello by default, over UDP 1985).
 func NewHSRP() *HSRPBuilder {
-	return &HSRPBuilder{layer: layers.NewHSRP()}
+	return &HSRPBuilder{stackBuilder{layers.NewHSRP()}}
 }
-
-func (b *HSRPBuilder) Layer() *packet.Layer { return b.layer }
 
 // Opcode sets the HSRP opcode (e.g. layers.HSRPOpHello).
 func (b *HSRPBuilder) Opcode(op uint8) *HSRPBuilder {
@@ -89,25 +74,15 @@ func (b *HSRPBuilder) VirtualIP(ip string) *HSRPBuilder {
 	return b
 }
 
-// Over stacks an upper layer on top of this HSRP layer.
-func (b *HSRPBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
-}
-
 // ---- STP ----
 
 // STPBuilder builds Spanning Tree Protocol BPDU layers.
-type STPBuilder struct {
-	layer *packet.Layer
-}
+type STPBuilder struct{ stackBuilder }
 
 // NewSTP creates an STP Configuration BPDU builder.
 func NewSTP() *STPBuilder {
-	return &STPBuilder{layer: layers.NewSTP()}
+	return &STPBuilder{stackBuilder{layers.NewSTP()}}
 }
-
-func (b *STPBuilder) Layer() *packet.Layer { return b.layer }
 
 // BPDUType sets the BPDU type (e.g. layers.STPBPDUConfig).
 func (b *STPBuilder) BPDUType(t uint8) *STPBuilder {
@@ -127,26 +102,16 @@ func (b *STPBuilder) BridgeID(id []byte) *STPBuilder {
 	return b
 }
 
-// Over stacks an upper layer on top of this STP layer.
-func (b *STPBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
-}
-
 // ---- EAPOL / EAP ----
 
 // EAPOLBuilder builds IEEE 802.1X EAPOL layers.
-type EAPOLBuilder struct {
-	layer *packet.Layer
-}
+type EAPOLBuilder struct{ stackBuilder }
 
 // NewEAPOL creates an EAPOL header builder (EAP-Packet by default). The body
 // length is computed automatically during Build.
 func NewEAPOL() *EAPOLBuilder {
-	return &EAPOLBuilder{layer: layers.NewEAPOL()}
+	return &EAPOLBuilder{stackBuilder{layers.NewEAPOL()}}
 }
-
-func (b *EAPOLBuilder) Layer() *packet.Layer { return b.layer }
 
 // Type sets the EAPOL packet type (e.g. layers.EAPOLTypeStart).
 func (b *EAPOLBuilder) Type(t uint8) *EAPOLBuilder {
@@ -154,24 +119,14 @@ func (b *EAPOLBuilder) Type(t uint8) *EAPOLBuilder {
 	return b
 }
 
-// Over stacks an upper layer (e.g. EAP) on top of this EAPOL layer.
-func (b *EAPOLBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
-}
-
 // EAPBuilder builds EAP packet layers (RFC 3748).
-type EAPBuilder struct {
-	layer *packet.Layer
-}
+type EAPBuilder struct{ stackBuilder }
 
 // NewEAP creates an EAP packet builder. The length is computed automatically
 // during Build.
 func NewEAP() *EAPBuilder {
-	return &EAPBuilder{layer: layers.NewEAP()}
+	return &EAPBuilder{stackBuilder{layers.NewEAP()}}
 }
-
-func (b *EAPBuilder) Layer() *packet.Layer { return b.layer }
 
 // Code sets the EAP code (e.g. layers.EAPCodeRequest).
 func (b *EAPBuilder) Code(c uint8) *EAPBuilder {
@@ -189,10 +144,4 @@ func (b *EAPBuilder) ID(id uint8) *EAPBuilder {
 func (b *EAPBuilder) Data(data []byte) *EAPBuilder {
 	_ = b.layer.Set("data", data)
 	return b
-}
-
-// Over stacks an upper layer on top of this EAP layer.
-func (b *EAPBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
 }

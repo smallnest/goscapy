@@ -2,23 +2,18 @@ package goscapy
 
 import (
 	"github.com/smallnest/goscapy/pkg/layers"
-	"github.com/smallnest/goscapy/pkg/packet"
 )
 
 // ---- SCTP ----
 
 // SCTPBuilder builds SCTP common header layers.
-type SCTPBuilder struct {
-	layer *packet.Layer
-}
+type SCTPBuilder struct{ stackBuilder }
 
 // NewSCTP creates an SCTP common header builder. The CRC32c checksum is
 // computed automatically during Build.
 func NewSCTP() *SCTPBuilder {
-	return &SCTPBuilder{layer: layers.NewSCTP()}
+	return &SCTPBuilder{stackBuilder{layers.NewSCTP()}}
 }
-
-func (b *SCTPBuilder) Layer() *packet.Layer { return b.layer }
 
 // SrcPort sets the source port.
 func (b *SCTPBuilder) SrcPort(p uint16) *SCTPBuilder {
@@ -38,26 +33,16 @@ func (b *SCTPBuilder) VTag(tag uint32) *SCTPBuilder {
 	return b
 }
 
-// Over stacks an upper layer (chunks) on top of this SCTP layer.
-func (b *SCTPBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
-}
-
 // ---- IGMP ----
 
 // IGMPBuilder builds IGMPv2 message layers.
-type IGMPBuilder struct {
-	layer *packet.Layer
-}
+type IGMPBuilder struct{ stackBuilder }
 
 // NewIGMP creates an IGMPv2 message builder. The checksum is computed
 // automatically during Build.
 func NewIGMP() *IGMPBuilder {
-	return &IGMPBuilder{layer: layers.NewIGMP()}
+	return &IGMPBuilder{stackBuilder{layers.NewIGMP()}}
 }
-
-func (b *IGMPBuilder) Layer() *packet.Layer { return b.layer }
 
 // Type sets the IGMP message type (e.g. layers.IGMPMembershipQuery).
 func (b *IGMPBuilder) Type(t uint8) *IGMPBuilder {
@@ -77,26 +62,16 @@ func (b *IGMPBuilder) Group(addr string) *IGMPBuilder {
 	return b
 }
 
-// Over stacks an upper layer on top of this IGMP layer.
-func (b *IGMPBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
-}
-
 // ---- MPLS ----
 
 // MPLSBuilder builds MPLS label stack entry layers.
-type MPLSBuilder struct {
-	layer *packet.Layer
-}
+type MPLSBuilder struct{ stackBuilder }
 
 // NewMPLS creates an MPLS label stack entry builder. By default it is the
 // bottom-of-stack entry (s=1) with TTL 64.
 func NewMPLS() *MPLSBuilder {
-	return &MPLSBuilder{layer: layers.NewMPLS()}
+	return &MPLSBuilder{stackBuilder{layers.NewMPLS()}}
 }
-
-func (b *MPLSBuilder) Layer() *packet.Layer { return b.layer }
 
 // Label sets the 20-bit label, preserving the other LSE fields.
 func (b *MPLSBuilder) Label(label uint32) *MPLSBuilder {
@@ -130,26 +105,16 @@ func (b *MPLSBuilder) TTL(ttl uint8) *MPLSBuilder {
 	return b
 }
 
-// Over stacks an upper layer on top of this MPLS layer.
-func (b *MPLSBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
-}
-
 // ---- PPPoE / PPP ----
 
 // PPPoEBuilder builds PPPoE header layers.
-type PPPoEBuilder struct {
-	layer *packet.Layer
-}
+type PPPoEBuilder struct{ stackBuilder }
 
 // NewPPPoE creates a PPPoE header builder (session stage by default). The
 // payload length is computed automatically during Build.
 func NewPPPoE() *PPPoEBuilder {
-	return &PPPoEBuilder{layer: layers.NewPPPoE()}
+	return &PPPoEBuilder{stackBuilder{layers.NewPPPoE()}}
 }
-
-func (b *PPPoEBuilder) Layer() *packet.Layer { return b.layer }
 
 // Code sets the PPPoE code (e.g. layers.PPPoECodePADI).
 func (b *PPPoEBuilder) Code(c uint8) *PPPoEBuilder {
@@ -163,32 +128,16 @@ func (b *PPPoEBuilder) SessionID(id uint16) *PPPoEBuilder {
 	return b
 }
 
-// Over stacks an upper layer on top of this PPPoE layer.
-func (b *PPPoEBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
-}
-
 // PPPBuilder builds PPP header layers (used inside a PPPoE session).
-type PPPBuilder struct {
-	layer *packet.Layer
-}
+type PPPBuilder struct{ stackBuilder }
 
 // NewPPP creates a PPP header builder (default protocol IPv4).
 func NewPPP() *PPPBuilder {
-	return &PPPBuilder{layer: layers.NewPPP()}
+	return &PPPBuilder{stackBuilder{layers.NewPPP()}}
 }
-
-func (b *PPPBuilder) Layer() *packet.Layer { return b.layer }
 
 // Proto sets the PPP protocol field (e.g. layers.PPPProtoIPv4).
 func (b *PPPBuilder) Proto(p uint16) *PPPBuilder {
 	_ = b.layer.Set("proto", p)
 	return b
-}
-
-// Over stacks an upper layer on top of this PPP layer.
-func (b *PPPBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
 }

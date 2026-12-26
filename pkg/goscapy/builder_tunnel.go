@@ -8,16 +8,12 @@ import (
 )
 
 // VXLANBuilder builds VXLAN encapsulation layers.
-type VXLANBuilder struct {
-	layer *packet.Layer
-}
+type VXLANBuilder struct{ stackBuilder }
 
 // NewVXLAN creates a VXLAN builder with default I flag set.
 func NewVXLAN() *VXLANBuilder {
-	return &VXLANBuilder{layer: vxlan.NewVXLANLayer()}
+	return &VXLANBuilder{stackBuilder{vxlan.NewVXLANLayer()}}
 }
-
-func (b *VXLANBuilder) Layer() *packet.Layer { return b.layer }
 
 // VNI sets the VXLAN Network Identifier (24 bits, 0-16777215).
 func (b *VXLANBuilder) VNI(vni uint32) *VXLANBuilder {
@@ -31,23 +27,13 @@ func (b *VXLANBuilder) Flags(flags uint8) *VXLANBuilder {
 	return b
 }
 
-// Over stacks an upper layer on top of this VXLAN layer and returns a PacketBuilder.
-func (b *VXLANBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
-}
-
 // GREBuilder builds GRE tunnel encapsulation layers.
-type GREBuilder struct {
-	layer *packet.Layer
-}
+type GREBuilder struct{ stackBuilder }
 
 // NewGRE creates a GRE builder with default ProtocolType=0x0800 (IP).
 func NewGRE() *GREBuilder {
-	return &GREBuilder{layer: gre.NewGRELayer()}
+	return &GREBuilder{stackBuilder{gre.NewGRELayer()}}
 }
-
-func (b *GREBuilder) Layer() *packet.Layer { return b.layer }
 
 // ProtocolType sets the GRE Protocol Type (e.g. 0x0800 for IP, 0x6558 for Ethernet).
 func (b *GREBuilder) ProtocolType(pt uint16) *GREBuilder {
@@ -78,12 +64,6 @@ func (b *GREBuilder) SetChecksum(csum uint16) *GREBuilder {
 	flags, _ := b.layer.Get("flagsver")
 	_ = b.layer.Set("flagsver", flags.(uint16)|gre.FlagC)
 	return b
-}
-
-// Over stacks an upper layer on top of this GRE layer and returns a PacketBuilder.
-func (b *GREBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
 }
 
 // ERSPANBuilder builds ERSPAN v3 encapsulation layers.

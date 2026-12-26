@@ -28,6 +28,16 @@ type LayerBuilder interface {
 	Layer() *packet.Layer
 }
 
+// stackBuilder provides the common methods of stackable protocol builders.
+type stackBuilder struct{ layer *packet.Layer }
+
+func (b *stackBuilder) Layer() *packet.Layer { return b.layer }
+
+// Over stacks the upper layer and applies the registered bindings.
+func (b *stackBuilder) Over(upper LayerBuilder) *PacketBuilder {
+	return &PacketBuilder{pkt: b.layer.Over(upper.Layer())}
+}
+
 // PacketBuilder wraps a Packet and provides chaining methods (Over, Build).
 type PacketBuilder struct {
 	pkt *packet.Packet
@@ -52,16 +62,12 @@ func (pb *PacketBuilder) Packet() *packet.Packet {
 // ---- EthernetBuilder ----
 
 // EthernetBuilder builds Ethernet frame layers.
-type EthernetBuilder struct {
-	layer *packet.Layer
-}
+type EthernetBuilder struct{ stackBuilder }
 
 // NewEthernet creates an Ethernet frame builder with default values.
 func NewEthernet() *EthernetBuilder {
-	return &EthernetBuilder{layer: layers.NewEthernet()}
+	return &EthernetBuilder{stackBuilder{layers.NewEthernet()}}
 }
-
-func (b *EthernetBuilder) Layer() *packet.Layer { return b.layer }
 
 // DstMAC sets the destination MAC address (e.g. "ff:ff:ff:ff:ff:ff").
 func (b *EthernetBuilder) DstMAC(mac string) *EthernetBuilder {
@@ -79,10 +85,4 @@ func (b *EthernetBuilder) SrcMAC(mac string) *EthernetBuilder {
 func (b *EthernetBuilder) Type(t uint16) *EthernetBuilder {
 	_ = b.layer.Set("type", t)
 	return b
-}
-
-// Over stacks an upper layer on top of this Ethernet layer and returns a PacketBuilder.
-func (b *EthernetBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
 }

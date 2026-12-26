@@ -93,26 +93,37 @@ func SerializeTCPOptions(opts []TCPOption) []byte {
 	if len(opts) == 0 {
 		return nil
 	}
-	var buf []byte
+	return appendTCPOptions(make([]byte, 0, optionsSize(opts)), opts)
+}
+
+func optionsSize(opts []TCPOption) int {
+	n := 0
 	for _, opt := range opts {
-		if opt.Kind == TCPOptNOP {
-			buf = append(buf, TCPOptNOP)
+		if opt.Kind <= TCPOptNOP {
+			n++
 			continue
 		}
-		if opt.Kind == TCPOptEOL {
-			buf = append(buf, TCPOptEOL)
+		n += 2
+		if opt.Length > 2 {
+			n += len(opt.Data)
+		}
+	}
+	return (n + 3) &^ 3
+}
+
+func appendTCPOptions(buf []byte, opts []TCPOption) []byte {
+	for _, opt := range opts {
+		buf = append(buf, opt.Kind)
+		if opt.Kind <= TCPOptNOP {
 			continue
 		}
-		buf = append(buf, opt.Kind, opt.Length)
+		buf = append(buf, opt.Length)
 		if opt.Length > 2 {
 			buf = append(buf, opt.Data...)
 		}
 	}
-	// Pad to 4-byte alignment.
-	if pad := len(buf) % 4; pad != 0 {
-		for range 4 - pad {
-			buf = append(buf, TCPOptEOL)
-		}
+	for len(buf)%4 != 0 {
+		buf = append(buf, TCPOptEOL)
 	}
 	return buf
 }
@@ -149,6 +160,11 @@ func (f *tcpOptionsField) Unpack(_ []byte) (any, int, error) {
 	return []TCPOption(nil), 0, nil
 }
 
+func (f *tcpOptionsField) PackedSize(val any) int {
+	opts, _ := val.([]TCPOption)
+	return optionsSize(opts)
+}
+
 func (f *tcpOptionsField) PackInto(buf []byte, val any) (int, error) {
 	if val == nil {
 		return 0, nil
@@ -157,9 +173,10 @@ func (f *tcpOptionsField) PackInto(buf []byte, val any) (int, error) {
 	if !ok {
 		return 0, fmt.Errorf("fields: options expects []TCPOption, got %T", val)
 	}
-	b := SerializeTCPOptions(opts)
-	copy(buf, b)
-	return len(b), nil
+	if len(buf) < optionsSize(opts) {
+		return 0, fmt.Errorf("fields: short TCP options buffer")
+	}
+	return len(appendTCPOptions(buf[:0], opts)), nil
 }
 
 // tcpPostParseHook parses TCP option bytes from the gap between fixed header

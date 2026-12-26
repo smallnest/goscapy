@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
 
 	"github.com/smallnest/goscapy/pkg/bpf"
 	"github.com/smallnest/goscapy/pkg/packet"
@@ -40,6 +41,10 @@ type OfflineConfig struct {
 // Records that fail to dissect are skipped (offline captures often contain
 // truncated or unsupported frames); dissection errors are not fatal.
 func SniffOffline(cfg OfflineConfig, handler SniffHandler) error {
+	return sniffOffline(cfg, handler, nil)
+}
+
+func sniffOffline(cfg OfflineConfig, handler SniffHandler, done <-chan struct{}) error {
 	if cfg.Path == "" {
 		return fmt.Errorf("sniff: offline path is required")
 	}
@@ -48,13 +53,17 @@ func SniffOffline(cfg OfflineConfig, handler SniffHandler) error {
 		return fmt.Errorf("sniff: open %q: %w", cfg.Path, err)
 	}
 	defer func() { _ = f.Close() }()
-	return SniffOfflineReader(f, cfg, handler)
+	return sniffOfflineReader(f, cfg, handler, done)
 }
 
 // SniffOfflineReader is like SniffOffline but reads from an arbitrary
 // io.Reader (e.g. a network stream or embedded capture). The cfg.Path field
 // is ignored.
 func SniffOfflineReader(r io.Reader, cfg OfflineConfig, handler SniffHandler) error {
+	return sniffOfflineReader(r, cfg, handler, nil)
+}
+
+func sniffOfflineReader(r io.Reader, cfg OfflineConfig, handler SniffHandler, done <-chan struct{}) error {
 	if handler == nil {
 		return fmt.Errorf("sniff: handler is required")
 	}
@@ -74,6 +83,11 @@ func SniffOfflineReader(r io.Reader, cfg OfflineConfig, handler SniffHandler) er
 
 	processed := 0
 	for cfg.Count <= 0 || processed < cfg.Count {
+		select {
+		case <-done:
+			return nil
+		default:
+		}
 		rec, err := rd.ReadPacket()
 		if err != nil {
 			if err == io.EOF {
@@ -107,13 +121,7 @@ func SniffOfflineReader(r io.Reader, cfg OfflineConfig, handler SniffHandler) er
 func SniffOfflineChan(cfg OfflineConfig) (<-chan *packet.Packet, func()) {
 	ch := make(chan *packet.Packet, 64)
 	done := make(chan struct{})
-	stopped := false
-	stop := func() {
-		if !stopped {
-			stopped = true
-			close(done)
-		}
-	}
+	stop := sync.OnceFunc(func() { close(done) })
 
 	go func() {
 		defer close(ch)
@@ -125,7 +133,7 @@ func SniffOfflineChan(cfg OfflineConfig) (<-chan *packet.Packet, func()) {
 				return false
 			}
 		}
-		_ = SniffOffline(cfg, handler)
+		_ = sniffOffline(cfg, handler, done)
 	}()
 
 	return ch, stop

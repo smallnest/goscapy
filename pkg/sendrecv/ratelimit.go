@@ -2,6 +2,8 @@ package sendrecv
 
 import (
 	"context"
+	"fmt"
+	"math"
 	"sync"
 	"time"
 
@@ -19,25 +21,20 @@ type RateLimiter interface {
 // It allows bursts up to the configured burst size while maintaining an
 // average rate of pps packets per second.
 type TokenBucketLimiter struct {
-	mu       sync.Mutex
-	tokens   float64
-	maxBurst float64
-	rate     float64 // tokens per nanosecond
-	last     time.Time
+	mu          sync.Mutex
+	tokens      float64
+	maxBurst    float64
+	rate        float64 // tokens per nanosecond
+	last        time.Time
+	reservation uint64
 }
 
 // NewTokenBucketLimiter creates a rate limiter that allows pps packets per
 // second with the given burst size. If burst <= 0, it defaults to
-// max(1, min(pps/10, 100)).
+// max(1, min(pps/10, 100)). Wait rejects non-positive rates.
 func NewTokenBucketLimiter(pps int, burst int) *TokenBucketLimiter {
 	if burst <= 0 {
-		burst = pps / 10
-		if burst > 100 {
-			burst = 100
-		}
-		if burst < 1 {
-			burst = 1
-		}
+		burst = max(1, min(pps/10, 100))
 	}
 	return &TokenBucketLimiter{
 		tokens:   float64(burst),
@@ -49,43 +46,54 @@ func NewTokenBucketLimiter(pps int, burst int) *TokenBucketLimiter {
 
 // Wait blocks until a token is available or ctx is done.
 func (l *TokenBucketLimiter) Wait(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if l.rate <= 0 {
+		return fmt.Errorf("sendrecv: packet rate must be positive")
+	}
 	l.mu.Lock()
 	now := time.Now()
-	elapsed := now.Sub(l.last).Nanoseconds()
-	l.last = now
-	l.tokens += float64(elapsed) * l.rate
-	if l.tokens > l.maxBurst {
-		l.tokens = l.maxBurst
-	}
-	if l.tokens >= 1.0 {
-		l.tokens -= 1.0
-		l.mu.Unlock()
+	wait := l.reserve(now)
+	l.reservation++
+	ticket := l.reservation
+	l.mu.Unlock()
+	if wait == 0 {
 		return nil
 	}
-	// Compute how long until we have 1 token.
-	deficit := 1.0 - l.tokens
-	waitNs := time.Duration(deficit / l.rate)
-	l.tokens -= 1.0
-	l.mu.Unlock()
-
-	// Sleep for the computed duration.
-	if waitNs <= 500*time.Microsecond {
-		deadline := now.Add(waitNs)
-		for time.Now().Before(deadline) {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
+	if wait <= 500*time.Microsecond {
+		deadline := now.Add(wait)
+		for time.Now().Before(deadline) && ctx.Err() == nil {
 		}
 	} else {
-		timer := time.NewTimer(waitNs)
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return ctx.Err()
 		case <-timer.C:
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		// Only refund the last reservation. Earlier refunds could assign a
+		// new waiter the same deadline as an outstanding reservation.
+		l.mu.Lock()
+		if l.reservation == ticket {
+			l.tokens = min(l.maxBurst, l.tokens+1)
+		}
+		l.mu.Unlock()
+		return err
+	}
 	return nil
+}
+
+// reserve accounts for earlier waiters as negative tokens. Caller holds mu.
+func (l *TokenBucketLimiter) reserve(now time.Time) time.Duration {
+	l.tokens = min(l.maxBurst, l.tokens+float64(now.Sub(l.last))*l.rate) - 1
+	l.last = now
+	if l.tokens >= 0 {
+		return 0
+	}
+	return time.Duration(math.Ceil(-l.tokens / l.rate))
 }
 
 // SendWithLimiter sends a packet at L3 after waiting for the rate limiter.

@@ -9,16 +9,12 @@ import (
 )
 
 // Dot11Builder builds IEEE 802.11 WiFi frame layers.
-type Dot11Builder struct {
-	layer *packet.Layer
-}
+type Dot11Builder struct{ stackBuilder }
 
 // NewDot11 creates an 802.11 frame builder.
 func NewDot11() *Dot11Builder {
-	return &Dot11Builder{layer: dot11.NewDot11()}
+	return &Dot11Builder{stackBuilder{dot11.NewDot11()}}
 }
-
-func (b *Dot11Builder) Layer() *packet.Layer { return b.layer }
 
 // FC sets the Frame Control bytes directly.
 func (b *Dot11Builder) FC(fc0, fc1 uint8) *Dot11Builder {
@@ -65,23 +61,13 @@ func (b *Dot11Builder) Duration(d uint16) *Dot11Builder {
 	return b
 }
 
-// Over stacks an upper layer on top of this Dot11 layer.
-func (b *Dot11Builder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
-}
-
 // RadioTapBuilder builds RadioTap header layers.
-type RadioTapBuilder struct {
-	layer *packet.Layer
-}
+type RadioTapBuilder struct{ stackBuilder }
 
 // NewRadioTap creates a RadioTap header builder.
 func NewRadioTap() *RadioTapBuilder {
-	return &RadioTapBuilder{layer: dot11.NewRadioTap()}
+	return &RadioTapBuilder{stackBuilder{dot11.NewRadioTap()}}
 }
-
-func (b *RadioTapBuilder) Layer() *packet.Layer { return b.layer }
 
 // Present sets the presence bitmap.
 func (b *RadioTapBuilder) Present(flags uint32) *RadioTapBuilder {
@@ -95,23 +81,13 @@ func (b *RadioTapBuilder) Data(data []byte) *RadioTapBuilder {
 	return b
 }
 
-// Over stacks an upper layer on top of this RadioTap layer.
-func (b *RadioTapBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
-}
-
 // HCIBuilder builds Bluetooth HCI layers.
-type HCIBuilder struct {
-	layer *packet.Layer
-}
+type HCIBuilder struct{ stackBuilder }
 
 // NewHCI creates an HCI layer builder.
 func NewHCI() *HCIBuilder {
-	return &HCIBuilder{layer: bt.NewHCI()}
+	return &HCIBuilder{stackBuilder{bt.NewHCI()}}
 }
-
-func (b *HCIBuilder) Layer() *packet.Layer { return b.layer }
 
 // Type sets the HCI packet type.
 func (b *HCIBuilder) Type(t uint8) *HCIBuilder {
@@ -132,23 +108,13 @@ func (b *HCIBuilder) Params(data []byte) *HCIBuilder {
 	return b
 }
 
-// Over stacks an upper layer on top of this HCI layer.
-func (b *HCIBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
-}
-
 // L2CAPBuilder builds Bluetooth L2CAP layers.
-type L2CAPBuilder struct {
-	layer *packet.Layer
-}
+type L2CAPBuilder struct{ stackBuilder }
 
 // NewL2CAP creates an L2CAP layer builder.
 func NewL2CAP() *L2CAPBuilder {
-	return &L2CAPBuilder{layer: bt.NewL2CAP()}
+	return &L2CAPBuilder{stackBuilder{bt.NewL2CAP()}}
 }
-
-func (b *L2CAPBuilder) Layer() *packet.Layer { return b.layer }
 
 // CID sets the L2CAP channel ID.
 func (b *L2CAPBuilder) CID(cid uint16) *L2CAPBuilder {
@@ -163,23 +129,13 @@ func (b *L2CAPBuilder) Data(data []byte) *L2CAPBuilder {
 	return b
 }
 
-// Over stacks an upper layer on top of this L2CAP layer.
-func (b *L2CAPBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
-}
-
 // ATTBuilder builds BLE ATT layers.
-type ATTBuilder struct {
-	layer *packet.Layer
-}
+type ATTBuilder struct{ stackBuilder }
 
 // NewATT creates a BLE ATT layer builder.
 func NewATT() *ATTBuilder {
-	return &ATTBuilder{layer: bt.NewATT()}
+	return &ATTBuilder{stackBuilder{bt.NewATT()}}
 }
-
-func (b *ATTBuilder) Layer() *packet.Layer { return b.layer }
 
 // Opcode sets the ATT opcode.
 func (b *ATTBuilder) Opcode(op uint8) *ATTBuilder {
@@ -193,25 +149,15 @@ func (b *ATTBuilder) Params(data []byte) *ATTBuilder {
 	return b
 }
 
-// Over stacks an upper layer on top of this ATT layer.
-func (b *ATTBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
-}
-
 // ---- ZigbeeNWK Builder ----
 
 // ZigbeeNWKBuilder builds Zigbee Network Layer frames.
-type ZigbeeNWKBuilder struct {
-	layer *packet.Layer
-}
+type ZigbeeNWKBuilder struct{ stackBuilder }
 
 // NewZigbeeNWK creates a ZigbeeNWK builder.
 func NewZigbeeNWK() *ZigbeeNWKBuilder {
-	return &ZigbeeNWKBuilder{layer: zigbee.NewZigbeeNWK()}
+	return &ZigbeeNWKBuilder{stackBuilder{zigbee.NewZigbeeNWK()}}
 }
-
-func (b *ZigbeeNWKBuilder) Layer() *packet.Layer { return b.layer }
 
 // FrameControl sets the NWK frame control field.
 func (b *ZigbeeNWKBuilder) FrameControl(fc uint16) *ZigbeeNWKBuilder {
@@ -243,25 +189,15 @@ func (b *ZigbeeNWKBuilder) Radius(r uint8) *ZigbeeNWKBuilder {
 	return b
 }
 
-// Over stacks an upper layer on top of this ZigbeeNWK layer.
-func (b *ZigbeeNWKBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
-}
-
 // ---- ZigbeeAPS Builder ----
 
 // ZigbeeAPSBuilder builds Zigbee Application Support Sub-layer frames.
-type ZigbeeAPSBuilder struct {
-	layer *packet.Layer
-}
+type ZigbeeAPSBuilder struct{ stackBuilder }
 
 // NewZigbeeAPS creates a ZigbeeAPS builder.
 func NewZigbeeAPS() *ZigbeeAPSBuilder {
-	return &ZigbeeAPSBuilder{layer: zigbee.NewZigbeeAPS()}
+	return &ZigbeeAPSBuilder{stackBuilder{zigbee.NewZigbeeAPS()}}
 }
-
-func (b *ZigbeeAPSBuilder) Layer() *packet.Layer { return b.layer }
 
 // FrameControl sets the APS frame control byte.
 func (b *ZigbeeAPSBuilder) FrameControl(fc uint8) *ZigbeeAPSBuilder {
@@ -293,25 +229,15 @@ func (b *ZigbeeAPSBuilder) SrcEndpoint(ep uint8) *ZigbeeAPSBuilder {
 	return b
 }
 
-// Over stacks an upper layer on top of this ZigbeeAPS layer.
-func (b *ZigbeeAPSBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
-}
-
 // ---- ZigbeeCluster Builder ----
 
 // ZigbeeClusterBuilder builds Zigbee Cluster Library (ZCL) frames.
-type ZigbeeClusterBuilder struct {
-	layer *packet.Layer
-}
+type ZigbeeClusterBuilder struct{ stackBuilder }
 
 // NewZigbeeCluster creates a ZigbeeCluster builder.
 func NewZigbeeCluster() *ZigbeeClusterBuilder {
-	return &ZigbeeClusterBuilder{layer: zigbee.NewZigbeeCluster()}
+	return &ZigbeeClusterBuilder{stackBuilder{zigbee.NewZigbeeCluster()}}
 }
-
-func (b *ZigbeeClusterBuilder) Layer() *packet.Layer { return b.layer }
 
 // FrameControl sets the ZCL frame control byte.
 func (b *ZigbeeClusterBuilder) FrameControl(fc uint8) *ZigbeeClusterBuilder {
@@ -329,12 +255,6 @@ func (b *ZigbeeClusterBuilder) Command(cmd uint8) *ZigbeeClusterBuilder {
 func (b *ZigbeeClusterBuilder) Payload(data []byte) *ZigbeeClusterBuilder {
 	_ = b.layer.Set("payload", data)
 	return b
-}
-
-// Over stacks an upper layer on top of this ZigbeeCluster layer.
-func (b *ZigbeeClusterBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
 }
 
 // ---- LoRaWAN Builder ----

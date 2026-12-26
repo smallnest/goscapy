@@ -6,16 +6,12 @@ import (
 )
 
 // IPBuilder builds IPv4 header layers.
-type IPBuilder struct {
-	layer *packet.Layer
-}
+type IPBuilder struct{ stackBuilder }
 
 // NewIP creates an IPv4 header builder with sensible defaults (v4, ttl=64).
 func NewIP() *IPBuilder {
-	return &IPBuilder{layer: layers.NewIP()}
+	return &IPBuilder{stackBuilder{layers.NewIP()}}
 }
-
-func (b *IPBuilder) Layer() *packet.Layer { return b.layer }
 
 // SrcIP sets the source IP address (e.g. "192.168.1.1").
 func (b *IPBuilder) SrcIP(ip string) *IPBuilder {
@@ -45,12 +41,6 @@ func (b *IPBuilder) Proto(p uint8) *IPBuilder {
 func (b *IPBuilder) ID(id uint16) *IPBuilder {
 	_ = b.layer.Set("id", id)
 	return b
-}
-
-// Over stacks an upper layer on top of this IP layer and returns a PacketBuilder.
-func (b *IPBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
 }
 
 // ICMPBuilder builds ICMP message layers.
@@ -90,16 +80,12 @@ func (b *ICMPBuilder) Seq(seq uint16) *ICMPBuilder {
 }
 
 // ARPBuilder builds ARP message layers.
-type ARPBuilder struct {
-	layer *packet.Layer
-}
+type ARPBuilder struct{ stackBuilder }
 
 // NewARP creates an ARP message builder with sensible defaults for Ethernet+IPv4.
 func NewARP() *ARPBuilder {
-	return &ARPBuilder{layer: layers.NewARP()}
+	return &ARPBuilder{stackBuilder{layers.NewARP()}}
 }
-
-func (b *ARPBuilder) Layer() *packet.Layer { return b.layer }
 
 // Op sets the ARP operation (layers.ARPWhoHas or layers.ARPIsAt).
 func (b *ARPBuilder) Op(op uint16) *ARPBuilder {
@@ -131,23 +117,13 @@ func (b *ARPBuilder) DstIP(ip string) *ARPBuilder {
 	return b
 }
 
-// Over stacks an upper layer on top of this ARP layer and returns a PacketBuilder.
-func (b *ARPBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
-}
-
 // IPv6Builder builds IPv6 header layers.
-type IPv6Builder struct {
-	layer *packet.Layer
-}
+type IPv6Builder struct{ stackBuilder }
 
 // NewIPv6 creates an IPv6 header builder with defaults (v6, hop limit=64).
 func NewIPv6() *IPv6Builder {
-	return &IPv6Builder{layer: layers.NewIPv6()}
+	return &IPv6Builder{stackBuilder{layers.NewIPv6()}}
 }
-
-func (b *IPv6Builder) Layer() *packet.Layer { return b.layer }
 
 // SrcIP sets the source IPv6 address.
 func (b *IPv6Builder) SrcIP(ip string) *IPv6Builder {
@@ -189,23 +165,13 @@ func (b *IPv6Builder) FL(fl uint32) *IPv6Builder {
 	return b
 }
 
-// Over stacks an upper layer on top of this IPv6 layer and returns a PacketBuilder.
-func (b *IPv6Builder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
-}
-
 // ICMPv6Builder builds ICMPv6 base header layers.
-type ICMPv6Builder struct {
-	layer *packet.Layer
-}
+type ICMPv6Builder struct{ stackBuilder }
 
 // NewICMPv6 creates an ICMPv6 base header builder (default: Echo Request, type=128).
 func NewICMPv6() *ICMPv6Builder {
-	return &ICMPv6Builder{layer: layers.NewICMPv6()}
+	return &ICMPv6Builder{stackBuilder{layers.NewICMPv6()}}
 }
-
-func (b *ICMPv6Builder) Layer() *packet.Layer { return b.layer }
 
 // Type sets the ICMPv6 type field.
 func (b *ICMPv6Builder) Type(t uint8) *ICMPv6Builder {
@@ -217,10 +183,4 @@ func (b *ICMPv6Builder) Type(t uint8) *ICMPv6Builder {
 func (b *ICMPv6Builder) Code(c uint8) *ICMPv6Builder {
 	_ = b.layer.Set("code", c)
 	return b
-}
-
-// Over stacks an upper layer on top of this ICMPv6 layer and returns a PacketBuilder.
-func (b *ICMPv6Builder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
 }

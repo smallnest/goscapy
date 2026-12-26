@@ -133,3 +133,13 @@ func TestFieldNames(t *testing.T) {
 		t.Error("FieldNames(unknown) should be nil")
 	}
 }
+
+func TestHexdumpOffsetAndPadding(t *testing.T) {
+	data := make([]byte, 65537)
+	copy(data, []byte("0123456789abcdef"))
+	data[65536] = 'Z'
+	lines := strings.Split(packet.Hexdump(data), "\n")
+	if lines[0] != "0000  30 31 32 33 34 35 36 37  38 39 61 62 63 64 65 66  0123456789abcdef" || lines[4096] != "10000  5a"+strings.Repeat(" ", 48)+"Z" || lines[4097] != "" {
+		t.Fatalf("first %q, last %q", lines[0], lines[4096])
+	}
+}

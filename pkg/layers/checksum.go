@@ -1,45 +1,41 @@
 package layers
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+	"math/bits"
+	"net"
+)
 
 // Checksum computes the 16-bit one's complement of the one's complement sum
 // over the given bytes. Used by IP, ICMP, TCP, and UDP for header/data checksums.
 // Returns the checksum in network byte order (big-endian).
 func Checksum(b []byte) uint16 {
-	sum := uint32(0)
-	// Sum 16-bit words.
-	for i := 0; i < len(b)-1; i += 2 {
-		sum += uint32(binary.BigEndian.Uint16(b[i:]))
-	}
-	// If odd length, pad with trailing zero byte.
-	if len(b)%2 == 1 {
-		sum += uint32(b[len(b)-1]) << 8
-	}
-	// Fold carries.
-	for sum>>16 != 0 {
-		sum = (sum & 0xFFFF) + (sum >> 16)
-	}
-	return ^uint16(sum)
+	return foldChecksum(checksumSum(b))
 }
 
-// checksumSum computes the one's complement sum over data, returning
-// the unfolded 32-bit accumulator. Used to chain multiple regions without concatenation.
-// Precondition: all non-final regions passed to multi-region checksums must be even-length.
-func checksumSum(b []byte) uint32 {
-	sum := uint32(0)
-	for i := 0; i < len(b)-1; i += 2 {
-		sum += uint32(binary.BigEndian.Uint16(b[i:]))
+// Sum four network-order words at a time with end-around carry. Folding
+// after the loop keeps large inputs from overflowing a 32-bit accumulator.
+func checksumSum(b []byte) uint64 {
+	var sum uint64
+	for len(b) >= 8 {
+		next, carry := bits.Add64(sum, binary.BigEndian.Uint64(b), 0)
+		sum = next + carry
+		b = b[8:]
 	}
-	if len(b)%2 == 1 {
-		sum += uint32(b[len(b)-1]) << 8
+	sum = uint64(uint32(sum)) + sum>>32
+	for len(b) >= 2 {
+		sum += uint64(binary.BigEndian.Uint16(b))
+		b = b[2:]
+	}
+	if len(b) != 0 {
+		sum += uint64(b[0]) << 8
 	}
 	return sum
 }
 
-// foldChecksum folds the 32-bit sum and returns the final one's complement checksum.
-func foldChecksum(sum uint32) uint16 {
-	for sum>>16 != 0 {
-		sum = (sum & 0xFFFF) + (sum >> 16)
+func foldChecksum(sum uint64) uint16 {
+	for sum > 0xffff {
+		sum = (sum & 0xffff) + (sum >> 16)
 	}
 	return ^uint16(sum)
 }
@@ -71,58 +67,29 @@ func UDPChecksum(srcIP, dstIP []byte, datagram []byte) uint16 {
 	return pseudoHeaderChecksum(srcIP, dstIP, 17, datagram)
 }
 
-// pseudoHeaderChecksum builds the IPv4 pseudo-header and computes the checksum
-// over the pseudo-header concatenated with the transport data.
-func pseudoHeaderChecksum(srcIP, dstIP []byte, proto uint8, data []byte) uint16 {
-	transportLen := uint16(len(data))
-	// Pseudo-header: srcIP(4) + dstIP(4) + zero(1) + proto(1) + length(2) = 12 bytes
-	ph := make([]byte, 12)
-	copy(ph[0:4], srcIP)
-	copy(ph[4:8], dstIP)
-	ph[8] = 0
-	ph[9] = proto
-	ph[10] = uint8(transportLen >> 8)
-	ph[11] = uint8(transportLen)
-
-	// Concatenate pseudo-header + data
-	buf := make([]byte, 0, len(ph)+len(data))
-	buf = append(buf, ph...)
-	buf = append(buf, data...)
-
-	return Checksum(buf)
+// Accept either four-byte IPv4 addresses or the mapped form from net.ParseIP.
+func pseudoHeaderChecksum(src, dst []byte, proto uint8, data []byte) uint16 {
+	return checksumIPv4Pseudo(net.IP(src).To4(), net.IP(dst).To4(), proto, data)
 }
 
-// checksumIPv4Pseudo computes checksum with IPv4 pseudo-header without allocation.
-// Folds pseudo-header values directly into the running sum.
-func checksumIPv4Pseudo(srcIP, dstIP []byte, proto uint8, regions ...[]byte) uint16 {
-	transportLen := 0
-	for _, r := range regions {
-		transportLen += len(r)
-	}
-	sum := checksumSum(srcIP)
-	sum += checksumSum(dstIP)
-	sum += uint32(proto)
-	sum += uint32(transportLen)
-	for _, r := range regions {
-		sum += checksumSum(r)
-	}
-	return foldChecksum(sum)
+// Header regions before the payload must have even length.
+func checksumIPv4Pseudo(src, dst []byte, proto uint8, regions ...[]byte) uint16 {
+	return transportChecksum(src, dst, proto, false, regions)
 }
 
-// checksumIPv6Pseudo computes checksum with IPv6 pseudo-header without allocation.
-func checksumIPv6Pseudo(srcIP, dstIP []byte, nextHeader uint8, regions ...[]byte) uint16 {
-	upperLen := 0
+func checksumIPv6Pseudo(src, dst []byte, proto uint8, regions ...[]byte) uint16 {
+	return transportChecksum(src, dst, proto, true, regions)
+}
+
+func transportChecksum(src, dst []byte, proto uint8, ipv6 bool, regions [][]byte) uint16 {
+	sum := checksumSum(src) + checksumSum(dst) + uint64(proto)
+	var n uint32
 	for _, r := range regions {
-		upperLen += len(r)
-	}
-	sum := checksumSum(srcIP)
-	sum += checksumSum(dstIP)
-	// Upper-layer length as 32-bit big-endian.
-	sum += uint32(upperLen>>16) + uint32(upperLen&0xFFFF)
-	// Next header.
-	sum += uint32(nextHeader)
-	for _, r := range regions {
+		n += uint32(len(r))
 		sum += checksumSum(r)
 	}
-	return foldChecksum(sum)
+	if ipv6 {
+		sum += uint64(n >> 16)
+	}
+	return foldChecksum(sum + uint64(uint16(n)))
 }

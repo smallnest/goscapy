@@ -151,35 +151,24 @@ func TestRegisterHeuristic(t *testing.T) {
 	// Register a heuristic for a test protocol.
 	RegisterHeuristic("TestLower", "type", uint16(0x9999), "TestUpper")
 
-	// Verify key field was registered.
-	if dissectRegistry.keyField["TestLower"] != "type" {
-		t.Errorf("keyField not registered: got %q", dissectRegistry.keyField["TestLower"])
+	defer delete(dissectRegistry.nextLayer, "TestLower")
+	l := NewLayer("TestLower", []fields.Field{fields.NewShortField("type", 0x9999)})
+	if got := resolveNextLayer("TestLower", l); got != "TestUpper" {
+		t.Fatalf("got %q", got)
 	}
-
-	// Verify next layer mapping.
-	next, ok := dissectRegistry.nextLayer["TestLower"][0x9999]
-	if !ok || next != "TestUpper" {
-		t.Errorf("nextLayer mapping: ok=%v, next=%q, want ok=true, next=TestUpper", ok, next)
-	}
-
-	// Clean up.
-	delete(dissectRegistry.keyField, "TestLower")
-	delete(dissectRegistry.nextLayer, "TestLower")
 }
 
 func TestRegisterHeuristicMultipleValues(t *testing.T) {
+	defer delete(dissectRegistry.nextLayer, "MultiProto")
+	l := NewLayer("MultiProto", []fields.Field{fields.NewShortField("port", 80)})
 	RegisterHeuristic("MultiProto", "port", uint16(80), "HTTP")
 	RegisterHeuristic("MultiProto", "port", uint16(443), "HTTPS")
-
-	if dissectRegistry.nextLayer["MultiProto"][80] != "HTTP" {
-		t.Error("nextLayer[80] != HTTP")
+	for port, want := range map[uint16]string{80: "HTTP", 443: "HTTPS"} {
+		_ = l.Set("port", port)
+		if got := resolveNextLayer("MultiProto", l); got != want {
+			t.Errorf("port %d got %q want %q", port, got, want)
+		}
 	}
-	if dissectRegistry.nextLayer["MultiProto"][443] != "HTTPS" {
-		t.Error("nextLayer[443] != HTTPS")
-	}
-
-	delete(dissectRegistry.keyField, "MultiProto")
-	delete(dissectRegistry.nextLayer, "MultiProto")
 }
 
 func TestRegisterTunnelPayload(t *testing.T) {
@@ -369,5 +358,32 @@ func TestParseFieldsConditional(t *testing.T) {
 	}
 	if consumed2 != 1 {
 		t.Errorf("consumed = %d, want 1 (with conditional inactive)", consumed2)
+	}
+}
+
+func TestIndependentHeuristicFields(t *testing.T) {
+	const proto = "DualPortTest"
+	defer delete(dissectRegistry.nextLayer, proto)
+	RegisterHeuristic(proto, "dport", uint16(10), "Destination")
+	RegisterHeuristic(proto, "sport", uint16(20), "Source")
+	l := NewLayer(proto, []fields.Field{fields.NewShortField("dport", 0), fields.NewShortField("sport", 0)})
+	for _, tc := range []struct {
+		src, dst uint16
+		want     string
+	}{{0, 10, "Destination"}, {20, 0, "Source"}, {10, 20, ""}, {20, 10, "Destination"}} {
+		_ = l.Set("sport", tc.src)
+		_ = l.Set("dport", tc.dst)
+		if got := resolveNextLayer(proto, l); got != tc.want {
+			t.Errorf("%d -> %d: got %q, want %q", tc.src, tc.dst, got, tc.want)
+		}
+	}
+}
+
+func TestDissectRequiresProgress(t *testing.T) {
+	const proto = "NoProgress"
+	RegisterLayer(proto, func() *Layer { return NewLayer(proto, nil) })
+	defer delete(dissectRegistry.factories, proto)
+	if _, err := DissectByProto([]byte{1}, proto); err == nil {
+		t.Fatal("zero-length layer accepted")
 	}
 }

@@ -3,6 +3,7 @@ package sniff_test
 import (
 	"bytes"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,7 +20,7 @@ func writeFile(t *testing.T, path string, data []byte) error {
 }
 
 // makeCapture builds an in-memory pcap with n Ethernet/IP/ICMP packets.
-func makeCapture(t *testing.T, n int) *bytes.Buffer {
+func makeCapture(t testing.TB, n int) *bytes.Buffer {
 	t.Helper()
 	var buf bytes.Buffer
 	w, err := pcap.NewWriter(&buf, pcap.LinkTypeEthernet, 65535)
@@ -192,6 +193,81 @@ func TestSniffOfflineChan(t *testing.T) {
 			got++
 		case <-timeout:
 			t.Fatal("timed out waiting for packets")
+		}
+	}
+}
+
+func TestOfflineConcurrentStopWhileFiltered(t *testing.T) {
+	path := t.TempDir() + "/filtered.pcap"
+	if err := writeFile(t, path, makeCapture(t, 256).Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	calls := 0
+	ch, stop := sniff.SniffOfflineChan(sniff.OfflineConfig{Path: path, Filter: func(*packet.Packet) bool {
+		calls++
+		if calls == 1 {
+			close(entered)
+			<-release
+		}
+		return false
+	}})
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("filter not reached")
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(stop)
+	}
+	wg.Wait()
+	close(release)
+	for range ch {
+		t.Fatal("filtered packet delivered")
+	}
+	if calls != 1 {
+		t.Fatalf("continued filtering after stop: %d", calls)
+	}
+}
+
+func BenchmarkOfflineFilter(b *testing.B) {
+	data := makeCapture(b, 256).Bytes()
+	cfg := sniff.OfflineConfig{FilterExpr: "icmp"}
+	b.ReportAllocs()
+	for b.Loop() {
+		n := 0
+		err := sniff.SniffOfflineReader(bytes.NewReader(data), cfg, func(p *packet.Packet) bool {
+			if !p.HasLayer("ICMP") {
+				b.Fatal("wrong protocol")
+			}
+			n++
+			return true
+		})
+		if err != nil || n != 256 {
+			b.Fatal("invalid capture", n, err)
+		}
+	}
+}
+
+func BenchmarkOfflineFile(b *testing.B) {
+	path := b.TempDir() + "/sample.pcap"
+	if err := os.WriteFile(path, makeCapture(b, 4096).Bytes(), 0600); err != nil {
+		b.Fatal(err)
+	}
+	cfg := sniff.OfflineConfig{Path: path, FilterExpr: "icmp"}
+	b.ReportAllocs()
+	for b.Loop() {
+		count := 0
+		err := sniff.SniffOffline(cfg, func(p *packet.Packet) bool {
+			if !p.HasLayer("ICMP") {
+				b.Fatal("unexpected protocol")
+			}
+			count++
+			return true
+		})
+		if err != nil || count != 4096 {
+			b.Fatal(count, err)
 		}
 	}
 }

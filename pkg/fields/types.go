@@ -18,11 +18,11 @@ func NewByteField(name string, defVal uint8) *ByteField {
 }
 
 func (f *ByteField) Pack(val any) ([]byte, error) {
-	v, ok := val.(uint8)
-	if !ok {
-		return nil, fmt.Errorf("fields: %s expects uint8, got %T", f.name, val)
+	b := make([]byte, 1)
+	if _, err := f.PackInto(b, val); err != nil {
+		return nil, err
 	}
-	return []byte{v}, nil
+	return b, nil
 }
 
 func (f *ByteField) Unpack(b []byte) (any, int, error) {
@@ -49,12 +49,10 @@ func NewShortField(name string, defVal uint16) *ShortField {
 }
 
 func (f *ShortField) Pack(val any) ([]byte, error) {
-	v, ok := val.(uint16)
-	if !ok {
-		return nil, fmt.Errorf("fields: %s expects uint16, got %T", f.name, val)
-	}
 	b := make([]byte, 2)
-	binary.BigEndian.PutUint16(b, v)
+	if _, err := f.PackInto(b, val); err != nil {
+		return nil, err
+	}
 	return b, nil
 }
 
@@ -74,12 +72,10 @@ func NewLEShortField(name string, defVal uint16) *LEShortField {
 }
 
 func (f *LEShortField) Pack(val any) ([]byte, error) {
-	v, ok := val.(uint16)
-	if !ok {
-		return nil, fmt.Errorf("fields: %s expects uint16, got %T", f.name, val)
-	}
 	b := make([]byte, 2)
-	binary.LittleEndian.PutUint16(b, v)
+	if _, err := f.PackInto(b, val); err != nil {
+		return nil, err
+	}
 	return b, nil
 }
 
@@ -99,14 +95,11 @@ func NewThreeBytesField(name string, defVal uint32) *ThreeBytesField {
 }
 
 func (f *ThreeBytesField) Pack(val any) ([]byte, error) {
-	v, ok := val.(uint32)
-	if !ok {
-		return nil, fmt.Errorf("fields: %s expects uint32, got %T", f.name, val)
+	b := make([]byte, 3)
+	if _, err := f.PackInto(b, val); err != nil {
+		return nil, err
 	}
-	if v > 0xFFFFFF {
-		return nil, fmt.Errorf("fields: %s value %d exceeds 3 bytes", f.name, v)
-	}
-	return []byte{byte(v >> 16), byte(v >> 8), byte(v)}, nil
+	return b, nil
 }
 
 func (f *ThreeBytesField) Unpack(b []byte) (any, int, error) {
@@ -126,12 +119,10 @@ func NewIntField(name string, defVal uint32) *IntField {
 }
 
 func (f *IntField) Pack(val any) ([]byte, error) {
-	v, ok := val.(uint32)
-	if !ok {
-		return nil, fmt.Errorf("fields: %s expects uint32, got %T", f.name, val)
-	}
 	b := make([]byte, 4)
-	binary.BigEndian.PutUint32(b, v)
+	if _, err := f.PackInto(b, val); err != nil {
+		return nil, err
+	}
 	return b, nil
 }
 
@@ -151,12 +142,10 @@ func NewSignedIntField(name string, defVal int32) *SignedIntField {
 }
 
 func (f *SignedIntField) Pack(val any) ([]byte, error) {
-	v, ok := val.(int32)
-	if !ok {
-		return nil, fmt.Errorf("fields: %s expects int32, got %T", f.name, val)
-	}
 	b := make([]byte, 4)
-	binary.BigEndian.PutUint32(b, uint32(v))
+	if _, err := f.PackInto(b, val); err != nil {
+		return nil, err
+	}
 	return b, nil
 }
 
@@ -176,12 +165,10 @@ func NewLEIntField(name string, defVal uint32) *LEIntField {
 }
 
 func (f *LEIntField) Pack(val any) ([]byte, error) {
-	v, ok := val.(uint32)
-	if !ok {
-		return nil, fmt.Errorf("fields: %s expects uint32, got %T", f.name, val)
-	}
 	b := make([]byte, 4)
-	binary.LittleEndian.PutUint32(b, v)
+	if _, err := f.PackInto(b, val); err != nil {
+		return nil, err
+	}
 	return b, nil
 }
 
@@ -201,12 +188,10 @@ func NewLongField(name string, defVal uint64) *LongField {
 }
 
 func (f *LongField) Pack(val any) ([]byte, error) {
-	v, ok := val.(uint64)
-	if !ok {
-		return nil, fmt.Errorf("fields: %s expects uint64, got %T", f.name, val)
-	}
 	b := make([]byte, 8)
-	binary.BigEndian.PutUint64(b, v)
+	if _, err := f.PackInto(b, val); err != nil {
+		return nil, err
+	}
 	return b, nil
 }
 
@@ -226,12 +211,10 @@ func NewLELongField(name string, defVal uint64) *LELongField {
 }
 
 func (f *LELongField) Pack(val any) ([]byte, error) {
-	v, ok := val.(uint64)
-	if !ok {
-		return nil, fmt.Errorf("fields: %s expects uint64, got %T", f.name, val)
-	}
 	b := make([]byte, 8)
-	binary.LittleEndian.PutUint64(b, v)
+	if _, err := f.PackInto(b, val); err != nil {
+		return nil, err
+	}
 	return b, nil
 }
 
@@ -262,22 +245,21 @@ func NewBitField(name string, defVal uint8, bitSize uint8) *BitField {
 func (f *BitField) BitSize() uint8 { return f.bitSize }
 
 func (f *BitField) Pack(val any) ([]byte, error) {
-	v, ok := val.(uint8)
-	if !ok {
-		return nil, fmt.Errorf("fields: %s expects uint8, got %T", f.name, val)
+	b := make([]byte, 1)
+	if _, err := f.PackInto(b, val); err != nil {
+		return nil, err
 	}
-	mask := uint8((1 << f.bitSize) - 1)
-	if v > mask {
-		return nil, fmt.Errorf("fields: %s value %d exceeds %d bits", f.name, v, f.bitSize)
-	}
-	return []byte{v & mask}, nil
+	return b, nil
 }
 
 func (f *BitField) Unpack(b []byte) (any, int, error) {
-	if len(b) < 1 {
-		return nil, 0, fmt.Errorf("fields: %s needs 1 byte", f.name)
+	mask, err := bitMask(f.name, f.bitSize)
+	if err != nil {
+		return nil, 0, err
 	}
-	mask := uint8((1 << f.bitSize) - 1)
+	if err := validateSize(f.name, b, 1); err != nil {
+		return nil, 0, err
+	}
 	return b[0] & mask, 0, nil // consumed 0: outer bit-group manages byte offset
 }
 
@@ -292,26 +274,7 @@ func NewMACField(name string, defVal net.HardwareAddr) *MACField {
 }
 
 func (f *MACField) Pack(val any) ([]byte, error) {
-	switch v := val.(type) {
-	case net.HardwareAddr:
-		if len(v) != 6 {
-			return nil, fmt.Errorf("fields: %s MAC must be 6 bytes, got %d", f.name, len(v))
-		}
-		return []byte(v), nil
-	case string:
-		mac, err := net.ParseMAC(v)
-		if err != nil {
-			return nil, fmt.Errorf("fields: %s invalid MAC %q: %w", f.name, v, err)
-		}
-		return []byte(mac), nil
-	case []byte:
-		if len(v) != 6 {
-			return nil, fmt.Errorf("fields: %s MAC must be 6 bytes, got %d", f.name, len(v))
-		}
-		return v, nil
-	default:
-		return nil, fmt.Errorf("fields: %s expects net.HardwareAddr, string, or []byte, got %T", f.name, val)
-	}
+	return macBytes(f.name, val)
 }
 
 func (f *MACField) Unpack(b []byte) (any, int, error) {
@@ -331,26 +294,14 @@ func NewIPField(name string, defVal net.IP) *IPField {
 }
 
 func (f *IPField) Pack(val any) ([]byte, error) {
-	switch v := val.(type) {
-	case net.IP:
-		ip4 := v.To4()
-		if ip4 == nil {
-			return nil, fmt.Errorf("fields: %s requires IPv4 address, got %v", f.name, v)
-		}
-		return []byte(ip4), nil
-	case string:
-		ip := net.ParseIP(v)
-		if ip == nil {
-			return nil, fmt.Errorf("fields: %s invalid IP %q", f.name, v)
-		}
-		ip4 := ip.To4()
-		if ip4 == nil {
-			return nil, fmt.Errorf("fields: %s requires IPv4 address, got %v", f.name, v)
-		}
-		return []byte(ip4), nil
-	default:
-		return nil, fmt.Errorf("fields: %s expects net.IP or string, got %T", f.name, val)
+	if ip, ok := val.(net.IP); ok && ip.To4() != nil {
+		return ip.To4(), nil
 	}
+	var b [net.IPv4len]byte
+	if _, err := f.PackInto(b[:], val); err != nil {
+		return nil, err
+	}
+	return b[:], nil
 }
 
 func (f *IPField) Unpack(b []byte) (any, int, error) {
@@ -370,31 +321,21 @@ func NewIPv6Field(name string, defVal net.IP) *IPv6Field {
 }
 
 func (f *IPv6Field) Pack(val any) ([]byte, error) {
-	switch v := val.(type) {
+	switch ip := val.(type) {
 	case net.IP:
-		ip16 := v.To16()
-		if ip16 == nil {
-			return nil, fmt.Errorf("fields: %s requires IPv6 address, got %v", f.name, v)
+		if v := ip.To16(); v != nil {
+			return v, nil
 		}
-		return []byte(ip16), nil
-	case string:
-		ip := net.ParseIP(v)
-		if ip == nil {
-			return nil, fmt.Errorf("fields: %s invalid IP %q", f.name, v)
-		}
-		ip16 := ip.To16()
-		if ip16 == nil {
-			return nil, fmt.Errorf("fields: %s requires IPv6 address, got %v", f.name, v)
-		}
-		return []byte(ip16), nil
 	case []byte:
-		if len(v) != 16 {
-			return nil, fmt.Errorf("fields: %s IPv6 must be 16 bytes, got %d", f.name, len(v))
+		if len(ip) == net.IPv6len {
+			return ip, nil
 		}
-		return v, nil
-	default:
-		return nil, fmt.Errorf("fields: %s expects net.IP, string, or []byte, got %T", f.name, val)
 	}
+	var b [net.IPv6len]byte
+	if _, err := f.PackInto(b[:], val); err != nil {
+		return nil, err
+	}
+	return b[:], nil
 }
 
 func (f *IPv6Field) Unpack(b []byte) (any, int, error) {
@@ -477,21 +418,14 @@ func NewStrFixedField(name string, size int, defVal []byte) *StrFixedField {
 }
 
 func (f *StrFixedField) Pack(val any) ([]byte, error) {
-	var raw []byte
-	switch v := val.(type) {
-	case string:
-		raw = []byte(v)
-	case []byte:
-		raw = v
-	default:
-		return nil, fmt.Errorf("fields: %s expects string or []byte, got %T", f.name, val)
+	if f.size < 0 {
+		return nil, fmt.Errorf("fields: %s has negative fixed size %d", f.name, f.size)
 	}
-	if len(raw) > f.size {
-		return nil, fmt.Errorf("fields: %s value %d bytes exceeds fixed size %d", f.name, len(raw), f.size)
+	b := make([]byte, f.size)
+	if _, err := f.PackInto(b, val); err != nil {
+		return nil, err
 	}
-	out := make([]byte, f.size)
-	copy(out, raw)
-	return out, nil
+	return b, nil
 }
 
 func (f *StrFixedField) Unpack(b []byte) (any, int, error) {

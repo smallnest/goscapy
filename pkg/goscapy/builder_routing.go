@@ -36,16 +36,12 @@ func (b *LLDPBuilder) LLDPDU(du *lldp.LLDPDU) *LLDPBuilder {
 }
 
 // OSPFBuilder builds OSPFv2 header layers.
-type OSPFBuilder struct {
-	layer *packet.Layer
-}
+type OSPFBuilder struct{ stackBuilder }
 
 // NewOSPF creates an OSPFv2 header builder with default values.
 func NewOSPF() *OSPFBuilder {
-	return &OSPFBuilder{layer: ospf.NewOSPF()}
+	return &OSPFBuilder{stackBuilder{ospf.NewOSPF()}}
 }
-
-func (b *OSPFBuilder) Layer() *packet.Layer { return b.layer }
 
 // RouterID sets the OSPF Router ID.
 func (b *OSPFBuilder) RouterID(ip string) *OSPFBuilder {
@@ -65,32 +61,16 @@ func (b *OSPFBuilder) Type(t uint8) *OSPFBuilder {
 	return b
 }
 
-// Over stacks an upper layer on top of this OSPF layer and returns a PacketBuilder.
-func (b *OSPFBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
-}
-
 // BGPBuilder builds BGP common header layers.
-type BGPBuilder struct {
-	layer *packet.Layer
-}
+type BGPBuilder struct{ stackBuilder }
 
 // NewBGP creates a BGP common header builder with default values.
 func NewBGP() *BGPBuilder {
-	return &BGPBuilder{layer: bgp.NewBGP()}
+	return &BGPBuilder{stackBuilder{bgp.NewBGP()}}
 }
-
-func (b *BGPBuilder) Layer() *packet.Layer { return b.layer }
 
 // Type sets the BGP message type (OPEN, UPDATE, NOTIFICATION, KEEPALIVE).
 func (b *BGPBuilder) Type(t uint8) *BGPBuilder {
 	_ = b.layer.Set("type", t)
 	return b
-}
-
-// Over stacks an upper layer on top of this BGP layer and returns a PacketBuilder.
-func (b *BGPBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
 }

@@ -2,95 +2,57 @@ package sendrecv
 
 import (
 	"context"
-	"math"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
-func TestTokenBucketLimiterBasic(t *testing.T) {
-	limiter := NewTokenBucketLimiter(1000, 1)
-	ctx := context.Background()
-
-	// First call should succeed immediately (burst=1 means 1 token available).
-	start := time.Now()
-	if err := limiter.Wait(ctx); err != nil {
-		t.Fatalf("Wait returned error: %v", err)
-	}
-	elapsed := time.Since(start)
-	if elapsed > 5*time.Millisecond {
-		t.Errorf("first Wait took %v, expected near-instant", elapsed)
-	}
-}
-
 func TestTokenBucketLimiterRate(t *testing.T) {
-	pps := 5000
-	limiter := NewTokenBucketLimiter(pps, 1)
-	ctx := context.Background()
-
-	// Drain the initial burst token.
-	_ = limiter.Wait(ctx)
-
-	// Measure time for 100 packets at 5000 pps → should take ~20ms.
-	n := 100
-	start := time.Now()
-	for range n {
-		if err := limiter.Wait(ctx); err != nil {
-			t.Fatalf("Wait error: %v", err)
+	// Check reservation deadlines independently of OS scheduling delays.
+	for _, burst := range []int{1, 10} {
+		l := NewTokenBucketLimiter(5000, burst)
+		now := l.last
+		for i := range burst + 100 {
+			want := time.Duration(max(0, i+1-burst)) * 200 * time.Microsecond
+			if got := l.reserve(now); got < want-time.Nanosecond || got > want+time.Nanosecond {
+				t.Fatalf("burst %d, reservation %d: got %s want %s", burst, i, got, want)
+			}
 		}
-	}
-	elapsed := time.Since(start)
-
-	expectedDur := time.Duration(float64(n) / float64(pps) * float64(time.Second))
-	tolerance := 0.15 // 15% tolerance
-	low := time.Duration(float64(expectedDur) * (1 - tolerance))
-	high := time.Duration(float64(expectedDur) * (1 + tolerance))
-
-	if elapsed < low || elapsed > high {
-		t.Errorf("100 packets at %d pps took %v, expected %v ± 10%%", pps, elapsed, expectedDur)
-	}
-}
-
-func TestTokenBucketLimiterBurst(t *testing.T) {
-	pps := 1000
-	burst := 10
-	limiter := NewTokenBucketLimiter(pps, burst)
-	ctx := context.Background()
-
-	// All burst tokens should be available immediately.
-	start := time.Now()
-	for range burst {
-		if err := limiter.Wait(ctx); err != nil {
-			t.Fatalf("Wait error: %v", err)
+		if l.reserve(now.Add(time.Second)) != 0 {
+			t.Fatal("burst did not refill")
 		}
-	}
-	elapsed := time.Since(start)
-
-	// Burst should complete nearly instantly (< 5ms).
-	if elapsed > 5*time.Millisecond {
-		t.Errorf("burst of %d took %v, expected < 5ms", burst, elapsed)
 	}
 }
 
 func TestTokenBucketLimiterContextCancel(t *testing.T) {
-	limiter := NewTokenBucketLimiter(1, 1) // 1 pps, very slow
-	ctx, cancel := context.WithCancel(context.Background())
-
-	// Drain the initial token.
-	_ = limiter.Wait(ctx)
-
-	// Cancel context while waiting.
-	go func() {
-		time.Sleep(10 * time.Millisecond)
+	synctest.Test(t, func(t *testing.T) {
+		l := NewTokenBucketLimiter(1, 1)
+		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-	}()
+		if err := l.Wait(ctx); err != context.Canceled {
+			t.Fatalf("already canceled: %v", err)
+		}
+		start := time.Now()
+		if err := l.Wait(t.Context()); err != nil || time.Since(start) != 0 {
+			t.Fatal("first token unavailable")
+		}
+		ctx, cancel = context.WithTimeout(t.Context(), 10*time.Millisecond)
+		defer cancel()
+		if err := l.Wait(ctx); err != context.DeadlineExceeded {
+			t.Fatalf("waiting: %v", err)
+		}
+		if err := l.Wait(t.Context()); err != nil || time.Since(start) != time.Second {
+			t.Fatal("cancelled wait consumed token")
+		}
+	})
+}
 
-	err := limiter.Wait(ctx)
-	if err == nil {
-		t.Fatal("expected error from canceled context")
-	}
-	if err != context.Canceled {
-		t.Errorf("expected context.Canceled, got %v", err)
+func TestInvalidRate(t *testing.T) {
+	for _, rate := range []int{0, -1} {
+		if NewTokenBucketLimiter(rate, 1).Wait(t.Context()) == nil {
+			t.Fatal("accepted invalid rate")
+		}
 	}
 }
 
@@ -115,65 +77,42 @@ func TestTokenBucketLimiterDefaultBurst(t *testing.T) {
 }
 
 func TestTokenBucketLimiterConcurrent(t *testing.T) {
-	pps := 10000
-	limiter := NewTokenBucketLimiter(pps, 10)
-	ctx := context.Background()
-
-	// Drain burst.
-	for range 10 {
-		_ = limiter.Wait(ctx)
-	}
-
-	// 4 goroutines each sending 50 packets = 200 total at 10000 pps → ~20ms.
-	var wg sync.WaitGroup
-	start := time.Now()
-	for range 4 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for range 50 {
-				_ = limiter.Wait(ctx)
+	synctest.Test(t, func(t *testing.T) {
+		// Exercise the timer path with the Go test clock, including a burst.
+		l := NewTokenBucketLimiter(500, 10)
+		start := time.Now()
+		for range 10 {
+			if err := l.Wait(t.Context()); err != nil {
+				t.Fatal(err)
 			}
-		}()
-	}
-	wg.Wait()
-	elapsed := time.Since(start)
-
-	expectedDur := time.Duration(float64(200) / float64(pps) * float64(time.Second))
-	tolerance := 0.15 // 15% tolerance for concurrent
-	low := time.Duration(float64(expectedDur) * (1 - tolerance))
-	high := time.Duration(float64(expectedDur) * (1 + tolerance))
-
-	if elapsed < low || elapsed > high {
-		t.Errorf("200 packets from 4 goroutines at %d pps took %v, expected %v ± 15%%", pps, elapsed, expectedDur)
-	}
+		}
+		if time.Since(start) != 0 {
+			t.Fatal("burst blocked")
+		}
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Go(func() {
+				for range 50 {
+					if err := l.Wait(t.Context()); err != nil {
+						t.Error(err)
+						return
+					}
+				}
+			})
+		}
+		wg.Wait()
+		if got := time.Since(start); got != 400*time.Millisecond {
+			t.Fatalf("200 reservations took %v", got)
+		}
+	})
 }
 
 func BenchmarkTokenBucketLimiter(b *testing.B) {
-	pps := 10000
-	n := 500 // Fixed sample size for accuracy measurement.
-	limiter := NewTokenBucketLimiter(pps, 1)
+	l := NewTokenBucketLimiter(10000, 1)
 	ctx := context.Background()
-
-	// Drain the initial burst token so we measure steady-state.
-	_ = limiter.Wait(ctx)
-
-	b.ResetTimer()
-	start := time.Now()
-	for range n {
-		_ = limiter.Wait(ctx)
-	}
-	elapsed := time.Since(start)
-	b.StopTimer()
-
-	actualPPS := float64(n) / elapsed.Seconds()
-	expectedPPS := float64(pps)
-	errorPct := math.Abs(actualPPS-expectedPPS) / expectedPPS * 100
-
-	b.ReportMetric(actualPPS, "pps")
-	b.ReportMetric(errorPct, "%error")
-
-	if errorPct > 5.0 {
-		b.Errorf("pps error %.2f%% exceeds 5%% threshold (actual=%.0f, expected=%d)", errorPct, actualPPS, pps)
+	for b.Loop() {
+		if err := l.Wait(ctx); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

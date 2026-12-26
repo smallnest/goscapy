@@ -2,7 +2,7 @@ package packet
 
 import (
 	"fmt"
-	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -21,36 +21,35 @@ func Hexdump(data []byte) string {
 	}
 	var b strings.Builder
 	const width = 16
+	const digits = "0123456789abcdef"
+	// Each complete row has 73 bytes for a four-digit offset.
+	b.Grow((1 + (len(data)-1)/width) * 73)
+	var offset [16]byte
 	for off := 0; off < len(data); off += width {
-		end := off + width
-		if end > len(data) {
-			end = len(data)
-		}
-		line := data[off:end]
+		line := data[off:min(off+width, len(data))]
 
-		fmt.Fprintf(&b, "%04x  ", off)
-
-		// Hex columns, with an extra space after the 8th byte.
-		for i := 0; i < width; i++ {
-			if i == 8 {
-				b.WriteByte(' ')
-			}
-			if i < len(line) {
-				fmt.Fprintf(&b, "%02x ", line[i])
-			} else {
-				b.WriteString("   ")
-			}
+		hex := strconv.AppendUint(offset[:0], uint64(off), 16)
+		for i := len(hex); i < 4; i++ {
+			b.WriteByte('0')
 		}
+		b.Write(hex)
+		b.WriteString("  ")
 
-		// ASCII column.
-		b.WriteByte(' ')
-		for _, c := range line {
-			if c >= 0x20 && c < 0x7f {
-				b.WriteByte(c)
-			} else {
-				b.WriteByte('.')
-			}
+		// Each byte has two hex digits and a space. Reserve an extra
+		// separator between groups and another before the ASCII column.
+		var row [50 + width]byte
+		for i := range 50 {
+			row[i] = ' '
 		}
+		for i, c := range line {
+			pos := 3*i + i/8
+			row[pos], row[pos+1] = digits[c>>4], digits[c&15]
+			if c < 0x20 || c >= 0x7f {
+				c = '.'
+			}
+			row[50+i] = c
+		}
+		b.Write(row[:50+len(line)])
 		b.WriteByte('\n')
 	}
 	return b.String()
@@ -126,7 +125,5 @@ func FieldNames(proto string) []string {
 // RegisteredLayers returns the sorted names of all registered protocols.
 // It is an alias for ListLayers kept for symmetry with FieldNames.
 func RegisteredLayers() []string {
-	names := ListLayers()
-	sort.Strings(names)
-	return names
+	return ListLayers()
 }

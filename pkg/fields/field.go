@@ -52,8 +52,15 @@ func (d *Desc) SetLengthOf(name string) { d.lengthOf = name }
 
 // validateSize checks that b has at least want bytes available.
 func validateSize(fname string, b []byte, want int) error {
-	if len(b) < want {
-		return fmt.Errorf("fields: %s needs %d bytes, got %d", fname, want, len(b))
+	if want >= 0 && len(b) >= want {
+		return nil
 	}
-	return nil
+	return invalidSize(fname, want, len(b))
+}
+
+func invalidSize(fname string, want, got int) error {
+	if want < 0 {
+		return fmt.Errorf("fields: %s has negative size %d", fname, want)
+	}
+	return fmt.Errorf("fields: %s needs %d bytes, got %d", fname, want, got)
 }

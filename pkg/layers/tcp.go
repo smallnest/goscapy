@@ -1,6 +1,8 @@
 package layers
 
 import (
+	"fmt"
+
 	"github.com/smallnest/goscapy/pkg/fields"
 	"github.com/smallnest/goscapy/pkg/packet"
 )
@@ -56,14 +58,11 @@ func TCPDataOffset(dataofs uint8) int {
 func tcpBuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []byte) (int, error) {
 	layer := pkt.Layers()[layerIdx]
 
-	// Compute dataofs from serialized options.
-	optsVal, _ := layer.Get("options")
-	var optsBytes []byte
-	if opts, ok := optsVal.([]TCPOption); ok && len(opts) > 0 {
-		optsBytes = SerializeTCPOptions(opts)
+	// The build engine already sized the padded options.
+	if len(buf) > 60 || len(buf) < 20 || len(buf)%4 != 0 {
+		return 0, fmt.Errorf("invalid TCP header size %d", len(buf))
 	}
-	hdrLen := 20 + len(optsBytes)
-	_ = layer.Set("dataofs", uint8((hdrLen/4)<<4))
+	_ = layer.Set("dataofs", uint8(len(buf)/4<<4))
 
 	// Serialize with zero checksum into buf.
 	_ = layer.Set("chksum", uint16(0))

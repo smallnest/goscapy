@@ -32,29 +32,34 @@ type PostParseHook func(layer *Layer, extra []byte) error
 // of the payload. Returning "" falls back to key-field / heuristic resolution.
 type NextLayerFunc func(layer *Layer, remaining []byte) string
 
+type nextRule struct {
+	field   string
+	targets map[uint64]string
+}
+
 type dissectReg struct {
-	factories      map[string]LayerFactory
-	nextLayer      map[string]map[uint64]string // proto → field value → next proto name
-	keyField       map[string]string            // proto → field name used for next-layer lookup
-	headerSizeFn   map[string]HeaderSizeFunc    // proto → function to compute variable header size
-	dissectors     map[string]DissectorFunc     // proto → function to identify this protocol from raw bytes
-	tunnelPayload  map[string]string            // proto → inner proto for tunnel-encapsulated payloads
-	postParseHooks map[string]PostParseHook     // proto → hook called after fixed fields are parsed
-	nextLayerFns   map[string]NextLayerFunc     // proto → function resolving next layer from payload
+	payloadMatchers map[string]func([]byte) bool
+	factories       map[string]LayerFactory
+	nextLayer       map[string][]nextRule     // in field registration order
+	headerSizeFn    map[string]HeaderSizeFunc // proto → function to compute variable header size
+	dissectors      map[string]DissectorFunc  // proto → function to identify this protocol from raw bytes
+	tunnelPayload   map[string]string         // proto → inner proto for tunnel-encapsulated payloads
+	postParseHooks  map[string]PostParseHook  // proto → hook called after fixed fields are parsed
+	nextLayerFns    map[string]NextLayerFunc  // proto → function resolving next layer from payload
 }
 
 // dissectRegistry holds all protocol dissection registrations.
 // Must be populated during init() only; read-only after program startup.
 // Not safe for concurrent writes.
 var dissectRegistry = dissectReg{
-	factories:      make(map[string]LayerFactory),
-	nextLayer:      make(map[string]map[uint64]string),
-	keyField:       make(map[string]string),
-	headerSizeFn:   make(map[string]HeaderSizeFunc),
-	dissectors:     make(map[string]DissectorFunc),
-	tunnelPayload:  make(map[string]string),
-	postParseHooks: make(map[string]PostParseHook),
-	nextLayerFns:   make(map[string]NextLayerFunc),
+	payloadMatchers: make(map[string]func([]byte) bool),
+	factories:       make(map[string]LayerFactory),
+	nextLayer:       make(map[string][]nextRule),
+	headerSizeFn:    make(map[string]HeaderSizeFunc),
+	dissectors:      make(map[string]DissectorFunc),
+	tunnelPayload:   make(map[string]string),
+	postParseHooks:  make(map[string]PostParseHook),
+	nextLayerFns:    make(map[string]NextLayerFunc),
 }
 
 // RegisterLayer registers a layer factory for the given protocol name.
@@ -65,16 +70,20 @@ func RegisterLayer(proto string, factory LayerFactory) {
 // RegisterNextLayer registers a mapping from a key field value to the next
 // upper-layer protocol name.
 func RegisterNextLayer(proto string, keyValue uint64, nextProto string) {
-	if dissectRegistry.nextLayer[proto] == nil {
-		dissectRegistry.nextLayer[proto] = make(map[uint64]string)
-	}
-	dissectRegistry.nextLayer[proto][keyValue] = nextProto
+	primaryRule(proto).targets[keyValue] = nextProto
 }
 
-// RegisterKeyField registers which field of a layer is used to determine
-// the next upper-layer protocol.
+// RegisterKeyField selects the primary field used by RegisterNextLayer.
 func RegisterKeyField(proto, fieldName string) {
-	dissectRegistry.keyField[proto] = fieldName
+	primaryRule(proto).field = fieldName
+}
+
+// RegisterNextLayer may run before RegisterKeyField.
+func primaryRule(proto string) *nextRule {
+	if len(dissectRegistry.nextLayer[proto]) == 0 {
+		dissectRegistry.nextLayer[proto] = []nextRule{{targets: make(map[uint64]string)}}
+	}
+	return &dissectRegistry.nextLayer[proto][0]
 }
 
 // RegisterHeaderSizeFunc registers a function that computes the actual wire
@@ -89,18 +98,34 @@ func RegisterDissector(proto string, fn DissectorFunc) {
 	dissectRegistry.dissectors[proto] = fn
 }
 
+// RegisterPayloadMatcher validates inferred payloads before dissection.
+// A failed match leaves the bytes as Raw. Explicit DissectByProto calls
+// still parse the requested layer. Register matchers during init only.
+func RegisterPayloadMatcher(proto string, match func([]byte) bool) {
+	dissectRegistry.payloadMatchers[proto] = match
+}
+
 // RegisterHeuristic registers a heuristic rule: when lowerProto's field equals
-// value, the next upper-layer protocol is nextProto. This is a convenience
-// wrapper that combines RegisterKeyField and RegisterNextLayer with automatic
-// type conversion.
+// value, the next upper-layer protocol is nextProto. Fields are tried in
+// registration order, so destination and source port rules can coexist.
 //
 // Example:
 //
 //	RegisterHeuristic("UDP", "dport", uint16(53), "DNS")
 //	RegisterHeuristic("Ethernet", "type", uint16(0x86DD), "IPv6")
 func RegisterHeuristic(lowerProto, field string, value any, nextProto string) {
-	RegisterKeyField(lowerProto, field)
-	RegisterNextLayer(lowerProto, toUint64(value), nextProto)
+	primary := primaryRule(lowerProto)
+	if primary.field == "" {
+		primary.field = field
+	}
+	rules := dissectRegistry.nextLayer[lowerProto]
+	for _, rule := range rules {
+		if rule.field == field {
+			rule.targets[toUint64(value)] = nextProto
+			return
+		}
+	}
+	dissectRegistry.nextLayer[lowerProto] = append(rules, nextRule{field, map[uint64]string{toUint64(value): nextProto}})
 }
 
 // RegisterPostParseHook registers a hook called after a layer's fixed fields
@@ -169,7 +194,7 @@ func dissect(raw []byte, firstProto string, depth int) (*Packet, error) {
 		return nil, fmt.Errorf("packet: Dissect: max tunnel depth %d exceeded", maxTunnelDepth)
 	}
 
-	pkt := New()
+	pkt := &Packet{layers: make([]*Layer, 0, 4)}
 	remaining := raw
 	currentProto := firstProto
 
@@ -182,16 +207,26 @@ func dissect(raw []byte, firstProto string, depth int) (*Packet, error) {
 		layer := factory()
 		consumed, err := layer.ParseFields(remaining)
 		if err != nil {
+			// A port is only a hint. A partial application record is still
+			// valid transport payload and must survive offline capture.
+			if prev := pkt.Last(); prev != nil && (prev.Proto() == "TCP" || prev.Proto() == "UDP") {
+				break
+			}
 			return nil, fmt.Errorf("packet: Dissect: layer %s: %w", currentProto, err)
 		}
 
 		actualHeaderSize := consumed
 		if sizeFn, hasFn := dissectRegistry.headerSizeFn[currentProto]; hasFn {
-			if hs := sizeFn(layer); hs > 0 {
+			if hs := sizeFn(layer); hs < consumed {
+				return nil, fmt.Errorf("packet: Dissect: layer %s declares %d bytes, parsed %d", currentProto, hs, consumed)
+			} else if hs > 0 {
 				actualHeaderSize = hs
 			}
 		}
 
+		if actualHeaderSize <= 0 {
+			return nil, fmt.Errorf("packet: Dissect: layer %s consumed no bytes", currentProto)
+		}
 		if actualHeaderSize > len(remaining) {
 			return nil, fmt.Errorf("packet: Dissect: layer %s: header size %d exceeds remaining bytes %d",
 				currentProto, actualHeaderSize, len(remaining))
@@ -217,9 +252,7 @@ func dissect(raw []byte, firstProto string, depth int) (*Packet, error) {
 			if err != nil {
 				return nil, fmt.Errorf("packet: Dissect: tunnel %s: %w", currentProto, err)
 			}
-			for _, l := range innerPkt.Layers() {
-				pkt.Push(l)
-			}
+			pkt.layers = append(pkt.layers, innerPkt.layers...)
 			// The inner dissection consumed all remaining bytes (it appends its
 			// own Raw layer for any trailer); clear remaining so the leftover
 			// handling below does not append a second, duplicate Raw layer.
@@ -239,6 +272,9 @@ func dissect(raw []byte, firstProto string, depth int) (*Packet, error) {
 			}
 		}
 		currentProto = resolveNextLayer(currentProto, layer)
+		if match := dissectRegistry.payloadMatchers[currentProto]; match != nil && !match(remaining) {
+			break
+		}
 	}
 
 	// Wrap leftover bytes as Raw payload.
@@ -253,28 +289,14 @@ func dissect(raw []byte, firstProto string, depth int) (*Packet, error) {
 // resolveNextLayer determines the next upper-layer protocol based on the
 // current layer's key field value.
 func resolveNextLayer(proto string, layer *Layer) string {
-	keyField, hasKey := dissectRegistry.keyField[proto]
-	if !hasKey {
-		return ""
+	for _, rule := range dissectRegistry.nextLayer[proto] {
+		if val, ok := layer.values[rule.field]; ok {
+			if next, found := rule.targets[toUint64(val)]; found {
+				return next
+			}
+		}
 	}
-
-	keyVal, err := layer.Get(keyField)
-	if err != nil {
-		return ""
-	}
-
-	numeric := toUint64(keyVal)
-
-	nextMap, hasMap := dissectRegistry.nextLayer[proto]
-	if !hasMap {
-		return ""
-	}
-
-	next, found := nextMap[numeric]
-	if !found {
-		return ""
-	}
-	return next
+	return ""
 }
 
 // toUint64 converts common integer types to uint64 for map lookup.

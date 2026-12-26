@@ -4,20 +4,15 @@ import (
 	"github.com/smallnest/goscapy/pkg/layers/netflow"
 	"github.com/smallnest/goscapy/pkg/layers/quic"
 	"github.com/smallnest/goscapy/pkg/layers/voip"
-	"github.com/smallnest/goscapy/pkg/packet"
 )
 
 // QUICBuilder builds QUIC packet layers.
-type QUICBuilder struct {
-	layer *packet.Layer
-}
+type QUICBuilder struct{ stackBuilder }
 
 // NewQUIC creates a QUIC Long Header builder with default values.
 func NewQUIC() *QUICBuilder {
-	return &QUICBuilder{layer: quic.NewQUICLongHeader()}
+	return &QUICBuilder{stackBuilder{quic.NewQUICLongHeader()}}
 }
-
-func (b *QUICBuilder) Layer() *packet.Layer { return b.layer }
 
 // Version sets the QUIC version.
 func (b *QUICBuilder) Version(v uint32) *QUICBuilder {
@@ -37,23 +32,13 @@ func (b *QUICBuilder) SCID(cid []byte) *QUICBuilder {
 	return b
 }
 
-// Over stacks an upper layer on top of this QUIC layer and returns a PacketBuilder.
-func (b *QUICBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
-}
-
 // NetflowV5Builder builds Netflow V5 header layers.
-type NetflowV5Builder struct {
-	layer *packet.Layer
-}
+type NetflowV5Builder struct{ stackBuilder }
 
 // NewNetflowV5 creates a Netflow V5 layer builder.
 func NewNetflowV5() *NetflowV5Builder {
-	return &NetflowV5Builder{layer: netflow.NewNetflowV5()}
+	return &NetflowV5Builder{stackBuilder{netflow.NewNetflowV5()}}
 }
-
-func (b *NetflowV5Builder) Layer() *packet.Layer { return b.layer }
 
 func (b *NetflowV5Builder) Count(n uint16) *NetflowV5Builder {
 	_ = b.layer.Set("count", n)
@@ -86,22 +71,13 @@ func (b *NetflowV5Builder) Sampling(interval uint16) *NetflowV5Builder {
 	return b
 }
 
-func (b *NetflowV5Builder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
-}
-
 // NetflowV9Builder builds Netflow V9 header layers.
-type NetflowV9Builder struct {
-	layer *packet.Layer
-}
+type NetflowV9Builder struct{ stackBuilder }
 
 // NewNetflowV9 creates a Netflow V9 layer builder.
 func NewNetflowV9() *NetflowV9Builder {
-	return &NetflowV9Builder{layer: netflow.NewNetflowV9()}
+	return &NetflowV9Builder{stackBuilder{netflow.NewNetflowV9()}}
 }
-
-func (b *NetflowV9Builder) Layer() *packet.Layer { return b.layer }
 
 func (b *NetflowV9Builder) Count(n uint16) *NetflowV9Builder {
 	_ = b.layer.Set("count", n)
@@ -128,22 +104,13 @@ func (b *NetflowV9Builder) SourceID(id uint32) *NetflowV9Builder {
 	return b
 }
 
-func (b *NetflowV9Builder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
-}
-
 // IPFIXBuilder builds IPFIX message header layers.
-type IPFIXBuilder struct {
-	layer *packet.Layer
-}
+type IPFIXBuilder struct{ stackBuilder }
 
 // NewIPFIX creates an IPFIX layer builder.
 func NewIPFIX() *IPFIXBuilder {
-	return &IPFIXBuilder{layer: netflow.NewIPFIX()}
+	return &IPFIXBuilder{stackBuilder{netflow.NewIPFIX()}}
 }
-
-func (b *IPFIXBuilder) Layer() *packet.Layer { return b.layer }
 
 func (b *IPFIXBuilder) Length(n uint16) *IPFIXBuilder {
 	_ = b.layer.Set("length", n)
@@ -165,21 +132,14 @@ func (b *IPFIXBuilder) ObservationDomainID(id uint32) *IPFIXBuilder {
 	return b
 }
 
-func (b *IPFIXBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
-}
-
 // --- RTP ---
 
 // RTPBuilder constructs an RTP layer.
-type RTPBuilder struct{ layer *packet.Layer }
+type RTPBuilder struct{ stackBuilder }
 
 func NewRTP() *RTPBuilder {
-	return &RTPBuilder{layer: voip.NewRTP()}
+	return &RTPBuilder{stackBuilder{voip.NewRTP()}}
 }
-
-func (b *RTPBuilder) Layer() *packet.Layer { return b.layer }
 
 func (b *RTPBuilder) Version(v uint8) *RTPBuilder {
 	b0, _ := b.layer.Get("byte0")
@@ -218,49 +178,30 @@ func (b *RTPBuilder) SSRC(s uint32) *RTPBuilder {
 	return b
 }
 
-func (b *RTPBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
-}
-
 // --- RTCP ---
 
 // RTCPBuilder constructs an RTCP layer.
-type RTCPBuilder struct{ layer *packet.Layer }
+type RTCPBuilder struct{ stackBuilder }
 
 func NewRTCP() *RTCPBuilder {
-	return &RTCPBuilder{layer: voip.NewRTCP()}
+	return &RTCPBuilder{stackBuilder{voip.NewRTCP()}}
 }
-
-func (b *RTCPBuilder) Layer() *packet.Layer { return b.layer }
 
 func (b *RTCPBuilder) Type(t uint8) *RTCPBuilder {
 	_ = b.layer.Set("type", t)
 	return b
 }
 
-func (b *RTCPBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
-}
-
 // --- SIP ---
 
 // SIPBuilder constructs a SIP layer.
-type SIPBuilder struct{ layer *packet.Layer }
+type SIPBuilder struct{ stackBuilder }
 
 func NewSIP() *SIPBuilder {
-	return &SIPBuilder{layer: voip.NewSIP()}
+	return &SIPBuilder{stackBuilder{voip.NewSIP()}}
 }
-
-func (b *SIPBuilder) Layer() *packet.Layer { return b.layer }
 
 func (b *SIPBuilder) Raw(text string) *SIPBuilder {
 	_ = b.layer.Set("raw", text)
 	return b
-}
-
-func (b *SIPBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
 }

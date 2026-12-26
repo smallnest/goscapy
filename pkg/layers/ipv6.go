@@ -133,20 +133,5 @@ func extHdrPostParseHook(layer *packet.Layer, extra []byte) error {
 //
 // This is concatenated with upperData and checksummed.
 func IPv6PseudoHeaderChecksum(srcIP, dstIP []byte, nextHeader uint8, upperData []byte) uint16 {
-	ph := make([]byte, 40)
-	copy(ph[0:16], srcIP)
-	copy(ph[16:32], dstIP)
-	upperLen := uint32(len(upperData))
-	ph[32] = byte(upperLen >> 24)
-	ph[33] = byte(upperLen >> 16)
-	ph[34] = byte(upperLen >> 8)
-	ph[35] = byte(upperLen)
-	// bytes 36-38 are zero (already zero from make)
-	ph[39] = nextHeader
-
-	buf := make([]byte, 0, len(ph)+len(upperData))
-	buf = append(buf, ph...)
-	buf = append(buf, upperData...)
-
-	return Checksum(buf)
+	return checksumIPv6Pseudo(srcIP, dstIP, nextHeader, upperData)
 }

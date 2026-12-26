@@ -2,20 +2,15 @@ package goscapy
 
 import (
 	"github.com/smallnest/goscapy/pkg/layers"
-	"github.com/smallnest/goscapy/pkg/packet"
 )
 
 // TCPBuilder builds TCP header layers.
-type TCPBuilder struct {
-	layer *packet.Layer
-}
+type TCPBuilder struct{ stackBuilder }
 
 // NewTCP creates a TCP header builder with sensible defaults.
 func NewTCP() *TCPBuilder {
-	return &TCPBuilder{layer: layers.NewTCP()}
+	return &TCPBuilder{stackBuilder{layers.NewTCP()}}
 }
-
-func (b *TCPBuilder) Layer() *packet.Layer { return b.layer }
 
 // SrcPort sets the source port.
 func (b *TCPBuilder) SrcPort(p uint16) *TCPBuilder {
@@ -53,23 +48,13 @@ func (b *TCPBuilder) Window(w uint16) *TCPBuilder {
 	return b
 }
 
-// Over stacks an upper layer on top of this TCP layer and returns a PacketBuilder.
-func (b *TCPBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
-}
-
 // UDPBuilder builds UDP header layers.
-type UDPBuilder struct {
-	layer *packet.Layer
-}
+type UDPBuilder struct{ stackBuilder }
 
 // NewUDP creates a UDP header builder with sensible defaults.
 func NewUDP() *UDPBuilder {
-	return &UDPBuilder{layer: layers.NewUDP()}
+	return &UDPBuilder{stackBuilder{layers.NewUDP()}}
 }
-
-func (b *UDPBuilder) Layer() *packet.Layer { return b.layer }
 
 // SrcPort sets the source port.
 func (b *UDPBuilder) SrcPort(p uint16) *UDPBuilder {
@@ -81,10 +66,4 @@ func (b *UDPBuilder) SrcPort(p uint16) *UDPBuilder {
 func (b *UDPBuilder) DstPort(p uint16) *UDPBuilder {
 	_ = b.layer.Set("dport", p)
 	return b
-}
-
-// Over stacks an upper layer on top of this UDP layer and returns a PacketBuilder.
-func (b *UDPBuilder) Over(upper LayerBuilder) *PacketBuilder {
-	pkt := b.layer.Over(upper.Layer())
-	return &PacketBuilder{pkt: pkt}
 }
