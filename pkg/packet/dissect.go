@@ -21,6 +21,16 @@ type DissectorFunc func(data []byte) (proto string, skip int, err error)
 // maxTunnelDepth limits recursive tunnel dissection to prevent stack overflow.
 const maxTunnelDepth = 8
 
+const inlineDissectLayers = 4
+
+type dissectStack struct {
+	Packet
+	layerPtrs [inlineDissectLayers]*Layer
+	layers    [inlineDissectLayers]Layer
+	addresses [4]decodedAddress
+	rawData   decodedBytes
+}
+
 // PostParseHook is called after a layer's fixed fields are parsed and the
 // actual header size is determined. It receives the "extra" bytes between
 // the fixed fields and the full header boundary (e.g., TCP/IP options).
@@ -87,14 +97,10 @@ func (r *Registry) dissect(raw []byte, firstProto string, depth int) (*Packet, e
 	}
 
 	// Keep the common four-layer stack in the packet allocation.
-	stack := new(struct {
-		Packet
-		initial   [4]*Layer
-		addresses [4]decodedAddress
-	})
+	stack := new(dissectStack)
 	pkt := &stack.Packet
 	pkt.registry = r
-	pkt.layers = stack.initial[:0]
+	pkt.layers = stack.layerPtrs[:0]
 	addresses := addressBuffer(stack.addresses[:])
 	remaining := raw
 	currentProto := firstProto
@@ -105,7 +111,13 @@ func (r *Registry) dissect(raw []byte, firstProto string, depth int) (*Packet, e
 			break
 		}
 
-		layer := spec.factory()
+		var layer *Layer
+		if spec.layout != nil && len(pkt.layers) < len(stack.layers) {
+			layer = &stack.layers[len(pkt.layers)]
+			layer.initCompact(spec.layout)
+		} else {
+			layer = spec.factory()
+		}
 		if layer == nil {
 			return nil, fmt.Errorf("packet: nil layer from %s factory", currentProto)
 		}
@@ -183,7 +195,7 @@ func (r *Registry) dissect(raw []byte, firstProto string, depth int) (*Packet, e
 
 	// Wrap leftover bytes as Raw payload.
 	if len(remaining) > 0 {
-		rawLayer := r.makeRawLayer(remaining)
+		rawLayer := stack.makeRawLayer(r, len(pkt.layers), remaining)
 		pkt.Push(rawLayer)
 	}
 
@@ -227,10 +239,23 @@ func toUint64(v any) uint64 {
 }
 
 // makeRawLayer creates a Raw layer with the given payload bytes.
-func (r *Registry) makeRawLayer(payload []byte) *Layer {
+func (s *dissectStack) makeRawLayer(r *Registry, layerIndex int, payload []byte) *Layer {
 	if spec := r.specs["Raw"]; spec != nil && spec.factory != nil {
-		layer := spec.factory()
+		var layer *Layer
+		if spec.layout != nil && layerIndex < len(s.layers) {
+			layer = &s.layers[layerIndex]
+			layer.initCompact(spec.layout)
+		} else {
+			layer = spec.factory()
+		}
 		if layer != nil {
+			if layer.layout != nil {
+				if field, ok := layer.layout.index["load"]; ok && layer.layout.objIdx[field] >= 0 {
+					s.rawData.data = payload
+					layer.objs[layer.layout.objIdx[field]] = &s.rawData
+					return layer
+				}
+			}
 			_ = layer.Set("load", payload)
 			return layer
 		}

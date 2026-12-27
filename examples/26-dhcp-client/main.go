@@ -15,6 +15,7 @@
 package main
 
 import (
+	"context"
 	"encoding/binary"
 	"flag"
 	"fmt"
@@ -23,11 +24,10 @@ import (
 	"os"
 	"time"
 
+	"github.com/smallnest/goscapy"
 	"github.com/smallnest/goscapy/pkg/fields"
-	"github.com/smallnest/goscapy/pkg/goscapy"
-	"github.com/smallnest/goscapy/pkg/layers"
+	builder "github.com/smallnest/goscapy/pkg/goscapy"
 	"github.com/smallnest/goscapy/pkg/layers/dhcp"
-	"github.com/smallnest/goscapy/pkg/packet"
 	"github.com/smallnest/goscapy/pkg/sendrecv"
 )
 
@@ -54,23 +54,27 @@ func main() {
 	// Step 1: DHCP Discover (广播)
 	fmt.Println("[1/4] 发送 DHCP Discover (广播)...")
 	discoverPkt := buildDHCPDiscover(xid, mac)
-	err := sendrecv.Sendp(discoverPkt, ifaceVal)
+	offerPkt, err := sendrecv.SendRecvConfig{
+		Interface: ifaceVal,
+		Timeout:   3 * time.Second,
+		L2:        true,
+		Match:     matchDHCP(discoverPkt, dhcp.DHCPOFFER),
+	}.FirstResponse(context.Background(), discoverPkt)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "发送 Discover 失败: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Discover 失败: %v\n", err)
 		os.Exit(1)
 	}
-
-	// 等待 DHCP Offer
-	offerPkt := waitForDHCP(ifaceVal, xid, dhcp.DHCPOFFER, 3*time.Second)
 	if offerPkt == nil {
 		fmt.Println("  未收到 DHCP Offer (超时)")
 		os.Exit(1)
 	}
 
-	dhcpLayer := offerPkt.GetLayer("DHCP")
-	yiaddrVal, _ := dhcpLayer.Get("yiaddr")
-	yiaddr := yiaddrVal.(net.IP).String()
-	serverIP := getDHCPServerID(dhcpLayer)
+	yiaddr, ok := goscapy.Field[net.IP](offerPkt, "DHCP", "yiaddr")
+	if !ok {
+		fmt.Fprintln(os.Stderr, "DHCP Offer 缺少 yiaddr")
+		os.Exit(1)
+	}
+	serverIP := getDHCPServerID(offerPkt)
 
 	fmt.Printf("  收到 DHCP Offer!\n")
 	fmt.Printf("  分配 IP: %s\n", yiaddr)
@@ -78,129 +82,74 @@ func main() {
 
 	// Step 2: DHCP Request (广播)
 	fmt.Println("[2/4] 发送 DHCP Request (广播)...")
-	requestPkt := buildDHCPRequest(xid, mac, yiaddr, serverIP)
-	err = sendrecv.Sendp(requestPkt, ifaceVal)
+	requestPkt := buildDHCPRequest(xid, mac, yiaddr.String(), serverIP)
+	ackPkt, err := sendrecv.SendRecvConfig{
+		Interface: ifaceVal,
+		Timeout:   5 * time.Second,
+		L2:        true,
+		Match:     matchDHCP(requestPkt, dhcp.DHCPACK),
+	}.FirstResponse(context.Background(), requestPkt)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "发送 Request 失败: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Request 失败: %v\n", err)
 		os.Exit(1)
 	}
-
-	// 等待 DHCP ACK
-	ackPkt := waitForDHCP(ifaceVal, xid, dhcp.DHCPACK, 5*time.Second)
 	if ackPkt == nil {
 		fmt.Println("  未收到 DHCP ACK (超时)")
 		os.Exit(1)
 	}
 
-	ackLayer := ackPkt.GetLayer("DHCP")
-	assignedIP, _ := ackLayer.Get("yiaddr")
+	assignedIP, _ := goscapy.Field[net.IP](ackPkt, "DHCP", "yiaddr")
 
 	fmt.Printf("  收到 DHCP ACK!\n")
 	fmt.Printf("  分配 IP: %s\n", assignedIP)
 
 	// 解析 DHCP Options
-	parseDHCPOptions(ackLayer)
+	parseDHCPOptions(ackPkt)
 
 	fmt.Println("\n=== DHCP DORA 流程完成 ===")
 }
 
-func buildDHCPDiscover(xid uint32, chaddr []byte) *packet.Packet {
-	return goscapy.NewEthernet().
-		DstMAC("ff:ff:ff:ff:ff:ff").
-		SrcMAC(formatMAC(chaddr)).
-		Type(layers.EtherTypeIPv4).
-		Over(goscapy.NewIP().
-			SrcIP("0.0.0.0").
-			DstIP("255.255.255.255").
-			TTL(64).
-			Proto(layers.IPProtoUDP)).
-		Over(goscapy.NewUDP().
-			SrcPort(68).
-			DstPort(67)).
-		Over(goscapy.NewDHCP().
-			Op(1). // BOOTREQUEST
+func buildDHCPDiscover(xid uint32, chaddr []byte) *goscapy.Packet {
+	return goscapy.New(
+		goscapy.Ethernet(formatMAC(chaddr), "ff:ff:ff:ff:ff:ff"),
+		goscapy.IP("0.0.0.0", "255.255.255.255").TTL(64),
+		goscapy.UDP(68, 67),
+		builder.NewDHCP().Op(dhcp.BOOTREQUEST).
 			XID(xid).
 			CHAddr(chaddr).
-			MessageType(dhcp.DHCPDISCOVER)).
-		Packet()
+			MessageType(dhcp.DHCPDISCOVER),
+	)
 }
 
-func buildDHCPRequest(xid uint32, chaddr []byte, requestedIP, serverID string) *packet.Packet {
+func buildDHCPRequest(xid uint32, chaddr []byte, requestedIP, serverID string) *goscapy.Packet {
 	opts := []fields.TLVOption{
 		dhcp.NewMessageTypeOption(dhcp.DHCPREQUEST),
 		dhcp.NewRequestedIPOption(requestedIP),
 		dhcp.NewServerIDOption(serverID),
 	}
-	return goscapy.NewEthernet().
-		DstMAC("ff:ff:ff:ff:ff:ff").
-		SrcMAC(formatMAC(chaddr)).
-		Type(layers.EtherTypeIPv4).
-		Over(goscapy.NewIP().
-			SrcIP("0.0.0.0").
-			DstIP("255.255.255.255").
-			TTL(64).
-			Proto(layers.IPProtoUDP)).
-		Over(goscapy.NewUDP().
-			SrcPort(68).
-			DstPort(67)).
-		Over(goscapy.NewDHCP().
-			Op(1).
+	return goscapy.New(
+		goscapy.Ethernet(formatMAC(chaddr), "ff:ff:ff:ff:ff:ff"),
+		goscapy.IP("0.0.0.0", "255.255.255.255").TTL(64),
+		goscapy.UDP(68, 67),
+		builder.NewDHCP().Op(dhcp.BOOTREQUEST).
 			XID(xid).
 			CHAddr(chaddr).
-			Options(dhcp.BuildDHCPOptions(opts))).
-		Packet()
+			Options(dhcp.BuildDHCPOptions(opts)),
+	)
 }
 
-func waitForDHCP(iface string, xid uint32, expectedType uint8, timeout time.Duration) *packet.Packet {
-	rx, err := sendrecv.OpenReceiver(iface)
-	if err != nil {
-		return nil
-	}
-	defer rx.Close()
-
-	deadline := time.Now().Add(timeout)
-	for {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return nil
+func matchDHCP(pkt *goscapy.Packet, expectedType uint8) sendrecv.MatchFunc {
+	defaultMatch := sendrecv.DefaultMatch(pkt)
+	return func(sent, received *goscapy.Packet) bool {
+		if !defaultMatch(sent, received) {
+			return false
 		}
-
-		pkt, err := rx.Recv(remaining)
-		if err != nil {
-			return nil
-		}
-
-		dhcpLayer := pkt.GetLayer("DHCP")
-		if dhcpLayer == nil {
-			continue
-		}
-
-		// Verify transaction ID
-		xidVal, err := dhcpLayer.Get("xid")
-		if err != nil || xidVal.(uint32) != xid {
-			continue
-		}
-
-		optionsVal, err := dhcpLayer.Get("options")
-		if err != nil {
-			continue
-		}
-		optionsBytes, ok := optionsVal.([]byte)
+		options, ok := goscapy.Field[[]byte](received, "DHCP", "options")
 		if !ok {
-			continue
+			return false
 		}
-
-		opts, err := dhcp.ParseDHCPOptions(optionsBytes)
-		if err != nil {
-			continue
-		}
-
-		msgType := dhcp.GetMessageType(opts)
-		if msgType != expectedType {
-			continue
-		}
-
-		return pkt
+		opts, err := dhcp.ParseDHCPOptions(options)
+		return err == nil && dhcp.GetMessageType(opts) == expectedType
 	}
 }
 
@@ -229,34 +178,26 @@ func parseUint32Option(opt *fields.TLVOption) uint32 {
 	return binary.BigEndian.Uint32(opt.Value[:4])
 }
 
-func getDHCPServerID(layer *packet.Layer) string {
+func getDHCPServerID(pkt *goscapy.Packet) string {
 	// First check Option 54 (Server Identifier)
-	if optVal, err := layer.Get("options"); err == nil {
-		if optBytes, ok := optVal.([]byte); ok {
-			if opts, err := dhcp.ParseDHCPOptions(optBytes); err == nil {
-				if serverIDOpt := dhcp.GetDHCPOption(opts, dhcp.OptServerID); serverIDOpt != nil {
-					return parseIPOption(serverIDOpt)
-				}
+	if optBytes, ok := goscapy.Field[[]byte](pkt, "DHCP", "options"); ok {
+		if opts, err := dhcp.ParseDHCPOptions(optBytes); err == nil {
+			if serverIDOpt := dhcp.GetDHCPOption(opts, dhcp.OptServerID); serverIDOpt != nil {
+				return parseIPOption(serverIDOpt)
 			}
 		}
 	}
 	// Fallback to siaddr field
-	if siaddr, err := layer.Get("siaddr"); err == nil && siaddr != nil {
-		if ip, ok := siaddr.(net.IP); ok {
-			return ip.String()
-		}
+	if siaddr, ok := goscapy.Field[net.IP](pkt, "DHCP", "siaddr"); ok {
+		return siaddr.String()
 	}
 	return "0.0.0.0"
 }
 
-func parseDHCPOptions(layer *packet.Layer) {
+func parseDHCPOptions(pkt *goscapy.Packet) {
 	fmt.Println("\n--- DHCP 配置信息 ---")
 
-	optVal, err := layer.Get("options")
-	if err != nil {
-		return
-	}
-	optBytes, ok := optVal.([]byte)
+	optBytes, ok := goscapy.Field[[]byte](pkt, "DHCP", "options")
 	if !ok {
 		return
 	}
@@ -278,7 +219,7 @@ func parseDHCPOptions(layer *packet.Layer) {
 		lt := parseUint32Option(leaseTimeOpt)
 		fmt.Printf("  租约时间: %d 秒 (%d 小时)\n", lt, lt/3600)
 	}
-	if yiaddr, err := layer.Get("yiaddr"); err == nil && yiaddr != nil {
+	if yiaddr, ok := goscapy.Field[net.IP](pkt, "DHCP", "yiaddr"); ok {
 		fmt.Printf("  分配 IP: %s\n", yiaddr)
 	}
 }

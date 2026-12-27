@@ -8,7 +8,7 @@ import (
 
 // MatchFunc is a predicate that returns true if a received packet is a valid
 // response to the sent packet. It implements Scapy's automatic response-matching
-// logic across multiple protocols (ICMP, TCP, UDP, DNS).
+// logic across multiple protocols (ICMP, ICMPv6, TCP, UDP, DNS, ARP, DHCP).
 type MatchFunc func(sent, received *packet.Packet) bool
 
 // ICMP type constants (IANA-assigned).
@@ -17,6 +17,16 @@ const (
 	icmpDestUnreach  uint8 = 3
 	icmpEchoRequest  uint8 = 8
 	icmpTimeExceeded uint8 = 11
+)
+
+// ICMPv6 type constants (IANA-assigned).
+const (
+	icmpv6DestUnreach  uint8 = 1
+	icmpv6PacketTooBig uint8 = 2
+	icmpv6TimeExceed   uint8 = 3
+	icmpv6ParamProblem uint8 = 4
+	icmpv6EchoRequest  uint8 = 128
+	icmpv6EchoReply    uint8 = 129
 )
 
 // ARP operation constants.
@@ -39,11 +49,15 @@ const (
 //	           received.ICMP.id == sent.ICMP.id
 //	ICMP Error: received.IP.src == sent.IP.dst (no id/seq check; error types
 //	            repurpose those fields as "unused" or gateway address)
+//	ICMPv6 Echo: received.IPv6.src == sent.IPv6.dst &&
+//	             received.ICMPv6.type == EchoReply (if sent.type == EchoRequest) &&
+//	             received.ICMPv6 Echo.id/seq == sent.ICMPv6 Echo.id/seq
+//	ICMPv6 Error: received.IPv6.src == sent.IPv6.dst
 //	TCP:  received.IP.src == sent.IP.dst &&
 //	      received.TCP.sport == sent.TCP.dport &&
 //	      received.TCP.dport == sent.TCP.sport
 //	      If sent.flags has SYN: received.flags must have SYN|ACK &&
-//	      received.TCP.ack == sent.TCP.seq + 1
+//	      received.TCP.ack == sent.TCP.seq + 1, or received.flags has RST
 //	UDP:  received.IP.src == sent.IP.dst &&
 //	      received.UDP.sport == sent.UDP.dport &&
 //	      received.UDP.dport == sent.UDP.sport
@@ -53,11 +67,13 @@ const (
 //	      received.ARP.pdst == sent.ARP.psrc (IP swap)
 //	DHCP: received.DHCP.xid == sent.DHCP.xid (transaction ID match)
 //
-// When the sent packet has no IP layer (e.g. ARP at L2), the IP-level check
-// is skipped.
+// When the sent packet has no IP or IPv6 layer (e.g. ARP at L2), the network
+// address check is skipped.
 func DefaultMatch(sent *packet.Packet) MatchFunc {
 	sentIP := sent.GetLayer("IP")
+	sentIPv6 := sent.GetLayer("IPv6")
 	sentICMP := sent.GetLayer("ICMP")
+	sentICMPv6 := sent.GetLayer("ICMPv6")
 	sentTCP := sent.GetLayer("TCP")
 	sentUDP := sent.GetLayer("UDP")
 	sentDNS := sent.GetLayer("DNS")
@@ -66,9 +82,15 @@ func DefaultMatch(sent *packet.Packet) MatchFunc {
 
 	// Pre-extract fields from the sent packet to avoid repeated lookups.
 	var sentDstIP net.IP
+	var sentUsesIPv6 bool
 	if sentIP != nil {
 		if v, err := sentIP.Get("dst"); err == nil {
-			sentDstIP, _ = v.(net.IP)
+			sentDstIP = matchIP(v)
+		}
+	} else if sentIPv6 != nil {
+		sentUsesIPv6 = true
+		if v, err := sentIPv6.Get("dst"); err == nil {
+			sentDstIP = matchIP(v)
 		}
 	}
 
@@ -84,6 +106,29 @@ func DefaultMatch(sent *packet.Packet) MatchFunc {
 		}
 		if v, err := sentICMP.Get("id"); err == nil {
 			sentICMPID, _ = v.(uint16)
+		}
+	}
+
+	var (
+		hasICMPv6         bool
+		hasICMPv6Echo     bool
+		sentICMPv6Type    uint8
+		sentICMPv6EchoID  uint16
+		sentICMPv6EchoSeq uint16
+	)
+	if sentICMPv6 != nil {
+		hasICMPv6 = true
+		if v, err := sentICMPv6.Get("type"); err == nil {
+			sentICMPv6Type, _ = v.(uint8)
+		}
+		if echo := sent.GetLayer("ICMPv6 Echo"); echo != nil {
+			hasICMPv6Echo = true
+			if v, err := echo.Get("id"); err == nil {
+				sentICMPv6EchoID, _ = v.(uint16)
+			}
+			if v, err := echo.Get("seq"); err == nil {
+				sentICMPv6EchoSeq, _ = v.(uint16)
+			}
 		}
 	}
 
@@ -148,10 +193,10 @@ func DefaultMatch(sent *packet.Packet) MatchFunc {
 			sentARPOp, _ = v.(uint16)
 		}
 		if v, err := sentARP.Get("psrc"); err == nil {
-			sentARPPsrc, _ = v.(net.IP)
+			sentARPPsrc = matchIP(v)
 		}
 		if v, err := sentARP.Get("pdst"); err == nil {
-			sentARPPdst, _ = v.(net.IP)
+			sentARPPdst = matchIP(v)
 		}
 	}
 
@@ -196,8 +241,7 @@ func DefaultMatch(sent *packet.Packet) MatchFunc {
 				if err != nil {
 					return false
 				}
-				recvPsrcIP, ok := recvPsrc.(net.IP)
-				if !ok || !recvPsrcIP.Equal(sentARPPdst) {
+				if !sameIP(recvPsrc, sentARPPdst) {
 					return false
 				}
 			}
@@ -208,8 +252,7 @@ func DefaultMatch(sent *packet.Packet) MatchFunc {
 				if err != nil {
 					return false
 				}
-				recvPdstIP, ok := recvPdst.(net.IP)
-				if !ok || !recvPdstIP.Equal(sentARPPsrc) {
+				if !sameIP(recvPdst, sentARPPsrc) {
 					return false
 				}
 			}
@@ -217,10 +260,16 @@ func DefaultMatch(sent *packet.Packet) MatchFunc {
 			return true
 		}
 
-		// IP-level check: received src must equal sent dst.
+		// Network-level check: received src must equal sent dst.
 		// Skipped for ARP (L2 protocol) and when the sent packet has no IP layer.
-		if sentDstIP != nil {
-			recvIP := received.GetLayer("IP")
+		// DHCP broadcasts are answered by the server's unicast address, so
+		// their transaction ID and reply operation are the matching contract.
+		if sentDstIP != nil && !hasDHCP {
+			networkProto := "IP"
+			if sentUsesIPv6 {
+				networkProto = "IPv6"
+			}
+			recvIP := received.GetLayer(networkProto)
 			if recvIP == nil {
 				return false
 			}
@@ -228,8 +277,7 @@ func DefaultMatch(sent *packet.Packet) MatchFunc {
 			if err != nil {
 				return false
 			}
-			recvSrcIP, ok := recvSrc.(net.IP)
-			if !ok || !recvSrcIP.Equal(sentDstIP) {
+			if !sameIP(recvSrc, sentDstIP) {
 				return false
 			}
 		}
@@ -275,9 +323,61 @@ func DefaultMatch(sent *packet.Packet) MatchFunc {
 			}
 		}
 
+		// ICMPv6-level check.
+		if hasICMPv6 {
+			recvICMPv6 := received.GetLayer("ICMPv6")
+			if recvICMPv6 == nil {
+				return false
+			}
+
+			if sentICMPv6Type == icmpv6EchoRequest {
+				recvType, err := recvICMPv6.Get("type")
+				if err != nil {
+					return false
+				}
+				recvTypeVal, ok := recvType.(uint8)
+				if !ok {
+					return false
+				}
+
+				switch recvTypeVal {
+				case icmpv6EchoReply:
+					if hasICMPv6Echo {
+						recvEcho := received.GetLayer("ICMPv6 Echo Reply")
+						if recvEcho == nil {
+							recvEcho = received.GetLayer("ICMPv6 Echo")
+						}
+						if recvEcho == nil {
+							return false
+						}
+						recvID, err := recvEcho.Get("id")
+						if err != nil {
+							return false
+						}
+						recvIDVal, ok := recvID.(uint16)
+						if !ok || recvIDVal != sentICMPv6EchoID {
+							return false
+						}
+						recvSeq, err := recvEcho.Get("seq")
+						if err != nil {
+							return false
+						}
+						recvSeqVal, ok := recvSeq.(uint16)
+						if !ok || recvSeqVal != sentICMPv6EchoSeq {
+							return false
+						}
+					}
+				case icmpv6DestUnreach, icmpv6PacketTooBig, icmpv6TimeExceed, icmpv6ParamProblem:
+					// Error replies do not carry an Echo body.
+				default:
+					return false
+				}
+			}
+		}
+
 		// TCP-level check: ports must be swapped.
-		// If the sent packet has SYN, the response must be SYN-ACK
-		// with ack == sent.seq + 1.
+		// If the sent packet has SYN, the response must be SYN-ACK with
+		// ack == sent.seq + 1, or RST for a closed port.
 		if hasTCP {
 			recvTCP := received.GetLayer("TCP")
 			if recvTCP == nil {
@@ -297,26 +397,29 @@ func DefaultMatch(sent *packet.Packet) MatchFunc {
 				return false
 			}
 
-			// SYN-ACK check.
+			// SYN-ACK / RST check.
 			const tcpSyn = uint8(0x02)
 			const tcpAck = uint8(0x10)
+			const tcpRst = uint8(0x04)
 			if sentTCPFlags&tcpSyn != 0 {
 				recvFlags, err := recvTCP.Get("flags")
 				if err != nil {
 					return false
 				}
 				recvFlagsVal, _ := recvFlags.(uint8)
-				if recvFlagsVal&tcpSyn == 0 || recvFlagsVal&tcpAck == 0 {
+				if recvFlagsVal&tcpRst != 0 {
+					// RST is a valid response to SYN (closed port).
+				} else if recvFlagsVal&tcpSyn == 0 || recvFlagsVal&tcpAck == 0 {
 					return false
-				}
-
-				recvAck, err := recvTCP.Get("ack")
-				if err != nil {
-					return false
-				}
-				recvAckVal, _ := recvAck.(uint32)
-				if recvAckVal != sentTCPSeq+1 {
-					return false
+				} else {
+					recvAck, err := recvTCP.Get("ack")
+					if err != nil {
+						return false
+					}
+					recvAckVal, _ := recvAck.(uint32)
+					if recvAckVal != sentTCPSeq+1 {
+						return false
+					}
 				}
 			}
 		}
@@ -389,4 +492,20 @@ func DefaultMatch(sent *packet.Packet) MatchFunc {
 
 		return true
 	}
+}
+
+func matchIP(v any) net.IP {
+	switch addr := v.(type) {
+	case net.IP:
+		return addr
+	case string:
+		return net.ParseIP(addr)
+	default:
+		return nil
+	}
+}
+
+func sameIP(v any, want net.IP) bool {
+	ip := matchIP(v)
+	return ip != nil && ip.Equal(want)
 }

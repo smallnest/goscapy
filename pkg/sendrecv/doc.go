@@ -1,16 +1,26 @@
-// Package sendrecv provides Scapy-style raw socket send and receive operations.
+// Package sendrecv sends and receives packets through raw sockets.
 //
-// It bridges crafted packets (via packet.Build / packet.BuildFrom) to actual
-// network interfaces using raw sockets, and parses captured bytes back into
-// structured packets (via packet.Dissect).
+// For request/response exchanges, configure [SendRecvConfig] with an interface
+// and positive timeout, then call [SendRecvConfig.FirstResponse] for one reply
+// or [SendRecvConfig.Responses] for all matching replies:
 //
-// The public API mirrors Scapy's functions:
+//	cfg := sendrecv.SendRecvConfig{
+//	    Interface: "eth0",
+//	    Timeout:   3 * time.Second,
+//	    Match:     sendrecv.DefaultMatch(pkt),
+//	}
+//	reply, err := cfg.FirstResponse(ctx, pkt)
 //
-//   - Send    – L3 send (IP-level, OS handles L2 framing)
-//   - Sendp   – L2 send (full Ethernet frame)
-//   - Recv    – receive one packet from an interface
-//   - SendRecv  – send at L3, then collect all responses until timeout
-//   - SendRecv1 – like SendRecv but returns only the first response
+// Both methods send pkt and close the receiver before returning. A nil Match
+// accepts every received packet. [DefaultMatch] matches IPv4 and IPv6 replies,
+// including ICMP and ICMPv6 Echo, and accepts TCP SYN-ACK or RST for a SYN
+// probe. Set L2 for a complete Ethernet frame; the default sends at L3 and lets
+// the operating system add the link-layer header. [SendRecvWithConfig] exposes
+// the sent packet and collected responses directly.
 //
-// All functions require root privileges on most operating systems.
+// For one-way traffic, use [Send] (L3) or [Sendp] (L2). [Recv] reads one packet.
+// The SendRecv, Sr, and Srp function families remain as convenience wrappers.
+//
+// Raw socket operations require root or administrator privileges on most
+// operating systems.
 package sendrecv

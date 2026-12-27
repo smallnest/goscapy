@@ -8,6 +8,7 @@
 // 特性:
 //   - 支持并发发送 worker 控制（-workers）
 //   - 使用 sync.Map 记录发送时间并精确测量每个存活主机的 RTT (往返时延)
+//   - 用 goscapy.New 组合探测包，用 goscapy.Field 读取响应字段
 //   - 使用 sendrecv.Send 进行 L3 发送，自动处理 IP_HDRINCL 和平台差异
 //   - 接收端使用 sendrecv.OpenFilteredReceiver 进行带 BPF 过滤的嗅探，提升性能
 //
@@ -29,9 +30,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/smallnest/goscapy/pkg/goscapy"
+	"github.com/smallnest/goscapy"
 	"github.com/smallnest/goscapy/pkg/layers"
-	"github.com/smallnest/goscapy/pkg/packet"
 	"github.com/smallnest/goscapy/pkg/sendrecv"
 	"github.com/smallnest/goscapy/pkg/sniff"
 )
@@ -134,13 +134,7 @@ func main() {
 				continue
 			}
 
-			ipLayer := pkt.GetLayer("IP")
-			if ipLayer == nil {
-				continue
-			}
-
-			srcVal, _ := ipLayer.Get("src")
-			srcIPNet, ok := srcVal.(net.IP)
+			srcIPNet, ok := goscapy.Field[net.IP](pkt, "IP", "src")
 			if !ok {
 				continue
 			}
@@ -156,23 +150,19 @@ func main() {
 			// 根据协议类型进行更严密的校验
 			matched := false
 			if modeVal == "icmp" {
-				icmpLayer := pkt.GetLayer("ICMP")
-				if icmpLayer != nil {
-					itypeVal, _ := icmpLayer.Get("type")
-					idVal, _ := icmpLayer.Get("id")
-					if itypeVal.(uint8) == layers.ICMPEchoReply && idVal.(uint16) == scannerID {
-						matched = true
-					}
+				itypeVal, okType := goscapy.Field[uint8](pkt, "ICMP", "type")
+				idVal, okID := goscapy.Field[uint16](pkt, "ICMP", "id")
+				if okType && okID && itypeVal == layers.ICMPEchoReply && idVal == scannerID {
+					matched = true
 				}
 			} else {
-				tcpLayer := pkt.GetLayer("TCP")
-				if tcpLayer != nil {
-					flagsVal, _ := tcpLayer.Get("flags")
-					sportVal, _ := tcpLayer.Get("sport")
-					// SYN-ACK = 0x12
-					if flagsVal.(uint8) == (layers.TCPSyn|layers.TCPAck) && sportVal.(uint16) == uint16(*port) {
-						matched = true
-					}
+				flagsVal, okFlags := goscapy.Field[uint8](pkt, "TCP", "flags")
+				sportVal, okSport := goscapy.Field[uint16](pkt, "TCP", "sport")
+				// SYN-ACK = 0x12
+				if okFlags && okSport &&
+					flagsVal == (layers.TCPSyn|layers.TCPAck) &&
+					sportVal == uint16(*port) {
+					matched = true
 				}
 			}
 
@@ -210,26 +200,21 @@ func main() {
 			sentTrack.Store(targetIP, time.Now())
 
 			// 构造报文
-			var pkt *packet.Packet
+			var pkt *goscapy.Packet
 			if modeVal == "icmp" {
-				pkt = goscapy.NewIP().
-					SrcIP(srcIP).
-					DstIP(targetIP).
-					Over(goscapy.NewICMP().
-						Type(layers.ICMPEchoRequest).
+				pkt = goscapy.New(
+					goscapy.IP(srcIP, targetIP),
+					goscapy.ICMP(layers.ICMPEchoRequest, 0).
 						ID(scannerID).
-						Seq(1)).
-					Packet()
+						Seq(1),
+				)
 			} else {
-				pkt = goscapy.NewIP().
-					SrcIP(srcIP).
-					DstIP(targetIP).
-					Over(goscapy.NewTCP().
-						SrcPort(sport).
-						DstPort(uint16(*port)).
+				pkt = goscapy.New(
+					goscapy.IP(srcIP, targetIP),
+					goscapy.TCP(sport, uint16(*port)).
 						Flags(layers.TCPSyn).
-						Seq(1000)).
-					Packet()
+						Seq(1000),
+				)
 			}
 
 			// 使用 sendrecv.Send 发送 L3 报文 (自动处理 IP_HDRINCL 和平台差异)

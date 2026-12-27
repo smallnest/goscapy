@@ -17,7 +17,8 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/smallnest/goscapy/pkg/goscapy"
+	"github.com/smallnest/goscapy"
+	builder "github.com/smallnest/goscapy/pkg/goscapy"
 	"github.com/smallnest/goscapy/pkg/layers"
 )
 
@@ -45,24 +46,12 @@ func main() {
 	fmt.Println()
 
 	// Ethernet → Dot1Q → IP → TCP 的协议栈
-	vlanPkt := goscapy.NewEthernet().
-		DstMAC("00:aa:bb:cc:dd:ee").
-		SrcMAC("00:11:22:33:44:55").
-		Type(0x8100). // TPID: 802.1Q
-		Over(goscapy.NewDot1Q().
-			VID(100).                    // VLAN ID: 100
-			PCP(5).                      // 优先级: 5 (高优先级)
-			DEI(false).                  // 不可丢弃
-			Type(layers.EtherTypeIPv4)). // 内层 EtherType: IPv4
-		Over(goscapy.NewIP().
-			SrcIP("192.168.100.10"). // VLAN 100 内的 IP
-			DstIP("192.168.100.20").
-			TTL(64).
-			Proto(layers.IPProtoTCP)).
-		Over(goscapy.NewTCP().
-			SrcPort(12345).
-			DstPort(80).
-			Flags(layers.TCPSyn))
+	vlanPkt := goscapy.New(
+		goscapy.Ethernet("00:11:22:33:44:55", "00:aa:bb:cc:dd:ee"),
+		builder.NewDot1Q().VID(100).PCP(5).DEI(false).Type(layers.EtherTypeIPv4),
+		goscapy.IP("192.168.100.10", "192.168.100.20"),
+		goscapy.TCP(12345, 80).Flags(layers.TCPSyn),
+	)
 
 	vlanBytes, err := vlanPkt.Build()
 	if err != nil {
@@ -82,7 +71,7 @@ func main() {
 	fmt.Println()
 
 	// 使用 Shortcut 函数快速创建带 VLAN 的包
-	vlan1Bytes, err := goscapy.EtherDot1QIP(
+	vlan1Bytes, err := builder.EtherDot1QIP(
 		"00:11:22:33:44:55", // 源 MAC
 		"00:aa:bb:cc:dd:ee", // 目标 MAC
 		"192.168.10.1",      // 源 IP
@@ -93,7 +82,7 @@ func main() {
 		log.Fatalf("构建 VLAN 10 包失败: %v", err)
 	}
 
-	vlan2Bytes, err := goscapy.EtherDot1QIP(
+	vlan2Bytes, err := builder.EtherDot1QIP(
 		"00:11:22:33:44:55",
 		"00:aa:bb:cc:dd:ee",
 		"192.168.20.1",

@@ -18,12 +18,13 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"os"
 	"time"
 
-	"github.com/smallnest/goscapy/pkg/goscapy"
+	"github.com/smallnest/goscapy"
 	"github.com/smallnest/goscapy/pkg/layers"
 	"github.com/smallnest/goscapy/pkg/sendrecv"
 )
@@ -95,22 +96,17 @@ func main() {
 // scanPort 扫描单个端口并返回状态描述
 func scanPort(iface, targetIP string, port uint16) string {
 	// 构建 TCP SYN 包
-	synPkt := goscapy.NewEthernet().
-		Over(goscapy.NewIP().
-			SrcIP("0.0.0.0").
-			DstIP(targetIP).
-			TTL(64).
-			Proto(layers.IPProtoTCP)).
-		Over(goscapy.NewTCP().
-			SrcPort(54321).       // 源端口
-			DstPort(port).        // 目标端口
-			Seq(1000).            // 序列号
-			Flags(layers.TCPSyn). // SYN 标志
-			Window(65535)).
-		Packet()
+	synPkt := goscapy.New(
+		goscapy.IP("0.0.0.0", targetIP).TTL(64),
+		goscapy.TCP(54321, port).Seq(1000).Flags(layers.TCPSyn).Window(65535),
+	)
 
 	// 发送并等待响应 (超时 2 秒)
-	_, received, err := sendrecv.SendRecv1(synPkt, iface, 2*time.Second)
+	received, err := sendrecv.SendRecvConfig{
+		Interface: iface,
+		Timeout:   2 * time.Second,
+		Match:     sendrecv.DefaultMatch(synPkt),
+	}.FirstResponse(context.Background(), synPkt)
 	if err != nil {
 		return fmt.Sprintf("错误: %v", err)
 	}
@@ -120,17 +116,13 @@ func scanPort(iface, targetIP string, port uint16) string {
 	}
 
 	// 检查响应中的 TCP 层
-	tcpLayer := received.GetLayer("TCP")
-	if tcpLayer == nil {
+	if !received.HasLayer("TCP") {
 		return "未知 (无 TCP 层)"
 	}
-
-	flags, _ := tcpLayer.Get("flags")
-	if flags == nil {
+	tcpFlags, ok := goscapy.Field[uint8](received, "TCP", "flags")
+	if !ok {
 		return "未知 (无 TCP 标志)"
 	}
-
-	tcpFlags := flags.(uint8)
 
 	// SYN+ACK (0x12) 表示端口开放
 	if tcpFlags&layers.TCPSyn != 0 && tcpFlags&layers.TCPAck != 0 {

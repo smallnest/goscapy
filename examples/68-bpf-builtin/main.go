@@ -16,21 +16,17 @@ package main
 import (
 	"fmt"
 
+	"github.com/smallnest/goscapy"
 	"github.com/smallnest/goscapy/pkg/bpf"
 	"github.com/smallnest/goscapy/pkg/layers"
-	"github.com/smallnest/goscapy/pkg/packet"
 )
 
 func ethIPTCP(dport uint16) []byte {
-	eth := layers.NewEthernetWith("aa:bb:cc:dd:ee:ff", "11:22:33:44:55:66", layers.EtherTypeIPv4)
-	ip := layers.NewIP()
-	_ = ip.Set("src", "10.0.0.1")
-	_ = ip.Set("dst", "10.0.0.2")
-	_ = ip.Set("proto", layers.IPProtoTCP)
-	tcp := layers.NewTCP()
-	_ = tcp.Set("sport", uint16(40000))
-	_ = tcp.Set("dport", dport)
-	raw, _ := packet.NewFrom(eth, ip, tcp).Build()
+	raw, _ := goscapy.New(
+		goscapy.Ethernet("11:22:33:44:55:66", "aa:bb:cc:dd:ee:ff").Type(layers.EtherTypeIPv4),
+		goscapy.IP("10.0.0.1", "10.0.0.2"),
+		goscapy.TCP(40000, dport),
+	).Build()
 	return raw
 }
 

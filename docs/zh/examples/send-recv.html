@@ -3,811 +3,204 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>发送/接收示例 — goscapy</title>
-  <meta name="description" content="使用 goscapy 在 L2（以太网）和 L3（IP 层）发送和接收数据包的完整代码示例：Send、Sendp、Recv、SendRecv、SendRecv1、ARP。">
+  <title>发送接收示例 — goscapy</title>
+  <meta name="description" content="使用 goscapy 发送和接收数据包：配置式请求响应、匹配、取消、过滤器和 L2/L3 原始套接字。">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🦎</text></svg>">
   <link rel="stylesheet" href="../../css/style.css">
 </head>
 <body>
   <canvas id="particleCanvas"></canvas>
-
   <div class="container">
-
     <div id="navbar"></div>
     <div id="toc"></div>
 
     <main id="mainContent">
-
-      <!-- 1. Send — L3 ICMP Echo Request -->
-      <div class="section" id="send-icmp">
+      <div class="section" id="导入">
         <div class="section-title">
           <div class="section-dot terracotta"></div>
-          <h3>Send — 发送 ICMP 回显请求（L3）</h3>
+          <h3>公共导入</h3>
         </div>
-        <p>构建 IP+ICMP 数据包并通过 L3 发送。操作系统会自动添加以太网头。<code>Send()</code> 是即发即忘模式 —— 不会等待响应。</p>
-
-        <h3 style="margin-top:1rem;">🔨 Builder API</h3>
+        <p>原始套接字操作需要 root 或管理员权限。请选择实际承载通信的网卡；下面使用回环接口。</p>
         <div class="code-block">
           <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
           <div class="code-body">
 <pre><span class="kw">import</span> (
+    <span class="str">"context"</span>
     <span class="str">"fmt"</span>
-    <span class="str">"github.com/smallnest/goscapy/pkg/goscapy"</span>
-    <span class="str">"github.com/smallnest/goscapy/pkg/packet"</span>
+    <span class="str">"log"</span>
+    <span class="str">"time"</span>
+
+    <span class="str">"github.com/smallnest/goscapy"</span>
     <span class="str">"github.com/smallnest/goscapy/pkg/sendrecv"</span>
-)
-
-<span class="cmt">// 构建 IP + ICMP 回显请求包（L3 — 无以太网层）</span>
-pkt, err := goscapy.<span class="fn">NewIP</span>().
-    <span class="fn">SrcIP</span>(<span class="str">"127.0.0.1"</span>).
-    <span class="fn">DstIP</span>(<span class="str">"127.0.0.1"</span>).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewICMP</span>().
-        <span class="fn">Type</span>(<span class="num">8</span>).
-        <span class="fn">Code</span>(<span class="num">0</span>).
-        <span class="fn">ID</span>(<span class="num">0x0001</span>).
-        <span class="fn">Seq</span>(<span class="num">1</span>)).
-    <span class="fn">Packet</span>()
-
-<span class="kw">if</span> err != <span class="kw">nil</span> {
-    fmt.<span class="fn">Fatal</span>(err)
-}
-
-<span class="cmt">// 在回环接口上通过 L3 发送</span>
-iface := sendrecv.<span class="fn">LoopbackName</span>() <span class="cmt">// macOS 上为 "lo0"，Linux 上为 "lo"</span>
-err = sendrecv.<span class="fn">Send</span>(pkt, iface)
-<span class="kw">if</span> err != <span class="kw">nil</span> {
-    fmt.<span class="fn">Fatal</span>(err)
-}
-fmt.<span class="fn">Println</span>(<span class="str">"数据包已发送！"</span>)</pre>
+    <span class="str">"github.com/smallnest/goscapy/pkg/sniff"</span>
+)</pre>
           </div>
-        </div>
-
-        <h3 style="margin-top:1rem;">⚡ 快捷函数</h3>
-        <div class="code-block">
-          <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
-          <div class="code-body">
-<pre><span class="cmt">// 使用 Builder .Packet() 方法快速构建并获取 Packet</span>
-pkt, _ := goscapy.<span class="fn">NewIP</span>().
-    <span class="fn">SrcIP</span>(<span class="str">"127.0.0.1"</span>).
-    <span class="fn">DstIP</span>(<span class="str">"127.0.0.1"</span>).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewICMP</span>().<span class="fn">Type</span>(<span class="num">8</span>).<span class="fn">Code</span>(<span class="num">0</span>)).
-    <span class="fn">Packet</span>()
-sendrecv.<span class="fn">Send</span>(pkt, sendrecv.<span class="fn">LoopbackName</span>())</pre>
-          </div>
-        </div>
-
-        <div class="note">
-          <div class="admonition-title">📝 注意</div>
-          <code>Send()</code> 工作在 L3（IP 层）—— 操作系统负责 L2 组帧（以太网头）。
-          如果数据包包含以太网层，构建时会自动跳过。
-          需要 root 权限（<code>sudo</code>）或 Linux 上的 <code>CAP_NET_RAW</code> 能力。
         </div>
       </div>
 
-      <!-- 2. Recv — 接收一个数据包 -->
-      <div class="section" id="recv">
+      <div class="section" id="首个响应">
         <div class="section-title">
           <div class="section-dot sage"></div>
-          <h3>Recv — 接收一个数据包</h3>
+          <h3>首个响应 — ICMP ping</h3>
         </div>
-        <p>在指定接口上打开接收器，等待一个数据包到达后关闭。<code>Recv()</code> 会阻塞直到数据包到达或超时。使用 <code>errors.Is(err, sendrecv.ErrTimeout)</code> 检测超时。</p>
-
-        <h3 style="margin-top:1rem;">🔨 示例</h3>
+        <p>
+          配置一次 <code>SendRecvConfig</code>。<code>FirstResponse</code> 会发送数据包，等待首个匹配响应，
+          并在返回前关闭接收器。
+        </p>
         <div class="code-block">
           <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
           <div class="code-body">
-<pre><span class="kw">import</span> (
-    <span class="str">"errors"</span>
-    <span class="str">"fmt"</span>
-    <span class="str">"time"</span>
-
-    <span class="str">"github.com/smallnest/goscapy/pkg/packet"</span>
-    <span class="str">"github.com/smallnest/goscapy/pkg/sendrecv"</span>
-)
-
+<pre>ctx := context.<span class="fn">Background</span>()
 iface := sendrecv.<span class="fn">LoopbackName</span>()
-
-<span class="cmt">// 接收一个数据包，超时 5 秒</span>
-pkt, err := sendrecv.<span class="fn">Recv</span>(iface, <span class="num">5</span>*time.Second)
-<span class="kw">if</span> err != <span class="kw">nil</span> {
-    <span class="kw">if</span> errors.<span class="fn">Is</span>(err, sendrecv.ErrTimeout) {
-        fmt.<span class="fn">Println</span>(<span class="str">"超时未收到数据包"</span>)
-    } <span class="kw">else</span> {
-        fmt.<span class="fn">Fatal</span>(err)
-    }
-    <span class="kw">return</span>
+ping := goscapy.<span class="fn">New</span>(
+    goscapy.<span class="fn">IP</span>(<span class="str">"127.0.0.1"</span>, <span class="str">"127.0.0.1"</span>),
+    goscapy.<span class="fn">ICMP</span>(<span class="num">8</span>, <span class="num">0</span>).<span class="fn">ID</span>(<span class="num">1</span>).<span class="fn">Seq</span>(<span class="num">1</span>),
+)
+cfg := sendrecv.<span class="type">SendRecvConfig</span>{
+    Interface: iface,
+    Timeout:   <span class="num">3</span> * time.Second,
+    Match:     sendrecv.<span class="fn">DefaultMatch</span>(ping),
 }
 
-<span class="cmt">// 打印接收到的数据包层信息</span>
-fmt.<span class="fn">Println</span>(pkt.<span class="fn">String</span>()) <span class="cmt">// 例如 "Ethernet / IP / ICMP"</span>
-
-<span class="cmt">// 访问 IP 层字段</span>
-ip := packet.<span class="fn">IP</span>(pkt)
-<span class="kw">if</span> ip != <span class="kw">nil</span> {
-    fmt.<span class="fn">Printf</span>(<span class="str">"源: %s → 目标: %s\n"</span>, ip.<span class="fn">SrcIP</span>(), ip.<span class="fn">DstIP</span>())
+reply, err := cfg.<span class="fn">FirstResponse</span>(ctx, ping)
+<span class="kw">if</span> err != <span class="kw">nil</span> {
+    <span class="fn">log.Fatal</span>(err)
+}
+<span class="kw">if</span> reply == <span class="kw">nil</span> {
+    <span class="fn">log.Println</span>(<span class="str">"超时前没有收到匹配响应"</span>)
+} <span class="kw">else</span> {
+    typ, _ := goscapy.<span class="fn">Field</span>[<span class="type">uint8</span>](reply, <span class="str">"ICMP"</span>, <span class="str">"type"</span>)
+    fmt.<span class="fn">Printf</span>(<span class="str">"%s ICMP type=%d\n"</span>, reply.<span class="fn">Summary</span>(), typ)
 }</pre>
           </div>
         </div>
-
-        <div class="tip">
-          <div class="admonition-title">💡 提示</div>
-          如需接收多个数据包，请直接使用 <code>OpenReceiver()</code> 并在循环中调用 <code>Recv()</code>。
-          这样可以避免每个数据包都打开和关闭原始套接字。
-        </div>
-
-        <h3 style="margin-top:1rem;">🔧 持续接收循环</h3>
-        <div class="code-block">
-          <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
-          <div class="code-body">
-<pre><span class="cmt">// 打开持久接收器以捕获多个数据包</span>
-rx, err := sendrecv.<span class="fn">OpenReceiver</span>(sendrecv.<span class="fn">LoopbackName</span>())
-<span class="kw">if</span> err != <span class="kw">nil</span> {
-    fmt.<span class="fn">Fatal</span>(err)
-}
-<span class="kw">defer</span> rx.<span class="fn">Close</span>()
-
-<span class="cmt">// 最多读取 10 个数据包</span>
-<span class="kw">for</span> i := <span class="num">0</span>; i &lt; <span class="num">10</span>; i++ {
-    pkt, err := rx.<span class="fn">Recv</span>(<span class="num">3</span> * time.Second)
-    <span class="kw">if</span> err != <span class="kw">nil</span> {
-        <span class="kw">if</span> errors.<span class="fn">Is</span>(err, sendrecv.ErrTimeout) {
-            fmt.<span class="fn">Println</span>(<span class="str">"超时，停止接收。"</span>)
-            <span class="kw">break</span>
-        }
-        fmt.<span class="fn">Fatal</span>(err)
-    }
-    fmt.<span class="fn">Printf</span>(<span class="str">"数据包 %d: %s\n"</span>, i+<span class="num">1</span>, pkt.<span class="fn">String</span>())
-}</pre>
-          </div>
+        <div class="note">
+          <div class="admonition-title">📝 注意</div>
+          超时且没有匹配响应时返回 <code>nil, nil</code>，不是错误。<code>Match</code> 接收发送包和收到的包；用 <code>sendrecv.DefaultMatch(pkt)</code> 可按地址、端口、事务 ID 和协议字段匹配响应。
         </div>
       </div>
 
-      <!-- 3. SendRecv1 — ICMP Ping -->
-      <div class="section" id="sendrecv1-ping">
+      <div class="section" id="多个响应">
         <div class="section-title">
           <div class="section-dot plum"></div>
-          <h3>SendRecv1 — ICMP Ping</h3>
+          <h3>收集所有响应</h3>
         </div>
-        <p>构建 ICMP 回显请求，通过 L3 发送并接收第一个响应。<code>SendRecv1()</code> 非常适合请求/响应协议（如 ICMP ping）—— 它只返回第一个匹配的回复。</p>
-
-        <h3 style="margin-top:1rem;">🔨 Builder API</h3>
+        <p>
+          <code>Responses</code> 会收集匹配响应，直到超时或上下文取消。出错时可能同时返回已经收到的部分结果。
+        </p>
         <div class="code-block">
           <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
           <div class="code-body">
-<pre><span class="kw">import</span> (
-    <span class="str">"fmt"</span>
-    <span class="str">"time"</span>
-
-    <span class="str">"github.com/smallnest/goscapy/pkg/goscapy"</span>
-    <span class="str">"github.com/smallnest/goscapy/pkg/layers"</span>
-    <span class="str">"github.com/smallnest/goscapy/pkg/packet"</span>
-    <span class="str">"github.com/smallnest/goscapy/pkg/sendrecv"</span>
-)
-
-<span class="cmt">// 构建 IP + ICMP 回显请求</span>
-pkt, err := goscapy.<span class="fn">NewIP</span>().
-    <span class="fn">SrcIP</span>(<span class="str">"127.0.0.1"</span>).
-    <span class="fn">DstIP</span>(<span class="str">"127.0.0.1"</span>).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewICMP</span>().
-        <span class="fn">Type</span>(layers.ICMPEchoRequest).
-        <span class="fn">Code</span>(<span class="num">0</span>).
-        <span class="fn">ID</span>(<span class="num">0x0001</span>).
-        <span class="fn">Seq</span>(<span class="num">1</span>)).
-    <span class="fn">Packet</span>()
+<pre>responses, err := cfg.<span class="fn">Responses</span>(ctx, ping)
 <span class="kw">if</span> err != <span class="kw">nil</span> {
-    fmt.<span class="fn">Fatal</span>(err)
+    <span class="fn">log</span>.<span class="fn">Printf</span>(<span class="str">"失败前收到 %d 个响应: %v\n"</span>, <span class="fn">len</span>(responses), err)
 }
-
-<span class="cmt">// 发送并等待第一个响应（3 秒超时）</span>
-sent, resp, err := sendrecv.<span class="fn">SendRecv1</span>(
-    pkt,
-    sendrecv.<span class="fn">LoopbackName</span>(),
-    <span class="num">3</span>*time.Second,
-)
-<span class="kw">if</span> err != <span class="kw">nil</span> {
-    fmt.<span class="fn">Fatal</span>(err)
-}
-
-fmt.<span class="fn">Printf</span>(<span class="str">"已发送:     %s\n"</span>, sent.<span class="fn">String</span>())
-<span class="kw">if</span> resp != <span class="kw">nil</span> {
-    fmt.<span class="fn">Printf</span>(<span class="str">"响应: %s\n"</span>, resp.<span class="fn">String</span>())
-
-    <span class="cmt">// 检查响应是否为 ICMP 回显回复</span>
-    icmp := packet.<span class="fn">ICMP</span>(resp)
-    <span class="kw">if</span> icmp != <span class="kw">nil</span> &amp;&amp; icmp.<span class="fn">Type</span>() == layers.ICMPEchoReply {
-        fmt.<span class="fn">Println</span>(<span class="str">"✓ 收到 ICMP 回显回复！"</span>)
-    }
+<span class="kw">for</span> i, response := <span class="kw">range</span> responses {
+    fmt.<span class="fn">Printf</span>(<span class="str">"[%d] %s\n"</span>, i+<span class="num">1</span>, response.<span class="fn">Summary</span>())
 }</pre>
           </div>
         </div>
-
-        <h3 style="margin-top:1rem;">⚡ 快捷函数</h3>
-        <div class="code-block">
-          <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
-          <div class="code-body">
-<pre><span class="cmt">// 使用 Builder .Packet() 方法快速 ping</span>
-pkt, _ := goscapy.<span class="fn">NewIP</span>().
-    <span class="fn">SrcIP</span>(<span class="str">"127.0.0.1"</span>).
-    <span class="fn">DstIP</span>(<span class="str">"127.0.0.1"</span>).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewICMP</span>().<span class="fn">Type</span>(<span class="num">8</span>).<span class="fn">Code</span>(<span class="num">0</span>)).
-    <span class="fn">Packet</span>()
-
-_, resp, _ := sendrecv.<span class="fn">SendRecv1</span>(pkt, sendrecv.<span class="fn">LoopbackName</span>(), <span class="num">3</span>*time.Second)
-<span class="kw">if</span> resp != <span class="kw">nil</span> {
-    fmt.<span class="fn">Println</span>(<span class="str">"Ping 回复:"</span>, resp.<span class="fn">String</span>())
-}</pre>
-          </div>
-        </div>
-
-        <div class="note">
-          <div class="admonition-title">📝 注意</div>
-          <code>SendRecv1()</code> 在发送之前就打开接收器，以避免错过快速响应
-          （例如在回环接口上，响应可能在顺序打开的接收器就绪之前就已到达）。
-        </div>
-      </div>
-
-      <!-- 4. SendRecv — 收集所有响应 -->
-      <div class="section" id="sendrecv-multi">
-        <div class="section-title">
-          <div class="section-dot amber"></div>
-          <h3>SendRecv — 收集所有响应</h3>
-        </div>
-        <p><code>SendRecv()</code> 通过 L3 发送数据包，并在超时窗口内收集<strong>所有</strong>响应数据包。当你预期多个响应（如广播查询）或想观察数据包触发的所有流量时非常有用。</p>
-
-        <h3 style="margin-top:1rem;">🔨 示例</h3>
-        <div class="code-block">
-          <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
-          <div class="code-body">
-<pre><span class="kw">import</span> (
-    <span class="str">"fmt"</span>
-    <span class="str">"time"</span>
-
-    <span class="str">"github.com/smallnest/goscapy/pkg/goscapy"</span>
-    <span class="str">"github.com/smallnest/goscapy/pkg/layers"</span>
-    <span class="str">"github.com/smallnest/goscapy/pkg/sendrecv"</span>
-)
-
-<span class="cmt">// 构建 ICMP 回显请求</span>
-pkt, _ := goscapy.<span class="fn">NewIP</span>().
-    <span class="fn">SrcIP</span>(<span class="str">"127.0.0.1"</span>).
-    <span class="fn">DstIP</span>(<span class="str">"127.0.0.1"</span>).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewICMP</span>().
-        <span class="fn">Type</span>(layers.ICMPEchoRequest).
-        <span class="fn">Code</span>(<span class="num">0</span>).
-        <span class="fn">ID</span>(<span class="num">0x0001</span>).
-        <span class="fn">Seq</span>(<span class="num">1</span>)).
-    <span class="fn">Packet</span>()
-
-<span class="cmt">// 发送并在 2 秒内收集所有响应</span>
-sent, responses, err := sendrecv.<span class="fn">SendRecv</span>(
-    pkt,
-    sendrecv.<span class="fn">LoopbackName</span>(),
-    <span class="num">2</span>*time.Second,
-)
-<span class="kw">if</span> err != <span class="kw">nil</span> {
-    fmt.<span class="fn">Fatal</span>(err)
-}
-
-fmt.<span class="fn">Printf</span>(<span class="str">"已发送: %s\n"</span>, sent.<span class="fn">String</span>())
-fmt.<span class="fn">Printf</span>(<span class="str">"收到 %d 个响应:\n"</span>, len(responses))
-<span class="kw">for</span> i, resp := <span class="kw">range</span> responses {
-    fmt.<span class="fn">Printf</span>(<span class="str">"  [%d] %s\n"</span>, i+<span class="num">1</span>, resp.<span class="fn">String</span>())
-}</pre>
-          </div>
-        </div>
-      </div>
-
-      <!-- 5. TCP SYN 扫描 -->
-      <div class="section" id="tcp-syn">
-        <div class="section-title">
-          <div class="section-dot teal"></div>
-          <h3>TCP SYN — 发送与接收</h3>
-        </div>
-        <p>构造 TCP SYN 数据包，用 <code>Send()</code> 发送，然后用 <code>Recv()</code> 等待 SYN-ACK 响应。此示例展示了 TCP 端口扫描的两步发送-接收模式。</p>
-
-        <h3 style="margin-top:1rem;">🔨 Builder API</h3>
-        <div class="code-block">
-          <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
-          <div class="code-body">
-<pre><span class="kw">import</span> (
-    <span class="str">"fmt"</span>
-    <span class="str">"time"</span>
-
-    <span class="str">"github.com/smallnest/goscapy/pkg/goscapy"</span>
-    <span class="str">"github.com/smallnest/goscapy/pkg/layers"</span>
-    <span class="str">"github.com/smallnest/goscapy/pkg/packet"</span>
-    <span class="str">"github.com/smallnest/goscapy/pkg/sendrecv"</span>
-)
-
-<span class="cmt">// 构建 IP + TCP SYN 数据包</span>
-pkt, err := goscapy.<span class="fn">NewIP</span>().
-    <span class="fn">SrcIP</span>(<span class="str">"127.0.0.1"</span>).
-    <span class="fn">DstIP</span>(<span class="str">"127.0.0.1"</span>).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewTCP</span>().
-        <span class="fn">SrcPort</span>(<span class="num">12345</span>).
-        <span class="fn">DstPort</span>(<span class="num">80</span>).
-        <span class="fn">Flags</span>(layers.TCPSyn).
-        <span class="fn">Seq</span>(<span class="num">1000</span>)).
-    <span class="fn">Packet</span>()
-<span class="kw">if</span> err != <span class="kw">nil</span> {
-    fmt.<span class="fn">Fatal</span>(err)
-}
-
-iface := sendrecv.<span class="fn">LoopbackName</span>()
-
-<span class="cmt">// 第 1 步：发送 SYN 数据包</span>
-err = sendrecv.<span class="fn">Send</span>(pkt, iface)
-<span class="kw">if</span> err != <span class="kw">nil</span> {
-    fmt.<span class="fn">Fatal</span>(err)
-}
-fmt.<span class="fn">Println</span>(<span class="str">"SYN 已发送到 127.0.0.1:80"</span>)
-
-<span class="cmt">// 第 2 步：等待响应</span>
-resp, err := sendrecv.<span class="fn">Recv</span>(iface, <span class="num">5</span>*time.Second)
-<span class="kw">if</span> err != <span class="kw">nil</span> {
-    fmt.<span class="fn">Fatal</span>(err)
-}
-
-<span class="cmt">// 检查响应是否为 TCP</span>
-tcp := packet.<span class="fn">TCP</span>(resp)
-<span class="kw">if</span> tcp != <span class="kw">nil</span> {
-    flags := tcp.<span class="fn">Flags</span>()
-    <span class="kw">if</span> flags&amp;layers.TCPSyn != <span class="num">0</span> &amp;&amp; flags&amp;layers.TCPAck != <span class="num">0</span> {
-        fmt.<span class="fn">Printf</span>(<span class="str">"端口 %d: 开放（收到 SYN-ACK）\n"</span>, tcp.<span class="fn">SrcPort</span>())
-    } <span class="kw">else if</span> flags&amp;layers.TCPRst != <span class="num">0</span> {
-        fmt.<span class="fn">Printf</span>(<span class="str">"端口 %d: 关闭（收到 RST）\n"</span>, tcp.<span class="fn">SrcPort</span>())
-    }
-}</pre>
-          </div>
-        </div>
-
-        <h3 style="margin-top:1rem;">⚡ 快捷函数</h3>
-        <div class="code-block">
-          <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
-          <div class="code-body">
-<pre><span class="cmt">// 使用 Builder 快速构建 TCP SYN 包</span>
-pkt, _ := goscapy.<span class="fn">NewIP</span>().
-    <span class="fn">SrcIP</span>(<span class="str">"127.0.0.1"</span>).
-    <span class="fn">DstIP</span>(<span class="str">"127.0.0.1"</span>).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewTCP</span>().<span class="fn">SrcPort</span>(<span class="num">12345</span>).<span class="fn">DstPort</span>(<span class="num">80</span>).<span class="fn">Flags</span>(layers.TCPSyn)).
-    <span class="fn">Packet</span>()
-sendrecv.<span class="fn">Send</span>(pkt, sendrecv.<span class="fn">LoopbackName</span>())</pre>
-          </div>
-        </div>
-
-        <div class="note">
-          <div class="admonition-title">📝 注意</div>
-          对于 TCP SYN 扫描，<code>SendRecv1()</code> 通常比单独的
-          <code>Send()</code> + <code>Recv()</code> 更方便，因为它在发送之前就打开接收器，
-          确保不会错过快速响应。
-        </div>
-      </div>
-
-      <!-- 6. Sendp — L2 以太网帧 -->
-      <div class="section" id="sendp-ethernet">
-        <div class="section-title">
-          <div class="section-dot coral"></div>
-          <h3>Sendp — 完整以太网帧（L2）</h3>
-        </div>
-        <p>构建完整的 Ethernet + IP + ICMP 数据包并在 L2 发送。与工作在 IP 层的 <code>Send()</code> 不同，<code>Sendp()</code> 写入完整的帧 —— 你可以完全控制以太网头。</p>
-
-        <h3 style="margin-top:1rem;">🔨 Builder API</h3>
-        <div class="code-block">
-          <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
-          <div class="code-body">
-<pre><span class="kw">import</span> (
-    <span class="str">"fmt"</span>
-    <span class="str">"github.com/smallnest/goscapy/pkg/goscapy"</span>
-    <span class="str">"github.com/smallnest/goscapy/pkg/sendrecv"</span>
-)
-
-<span class="cmt">// 构建完整的 Ethernet + IP + ICMP 回显请求包（L2）</span>
-pkt, err := goscapy.<span class="fn">NewEthernet</span>().
-    <span class="fn">SrcMAC</span>(<span class="str">"00:11:22:33:44:55"</span>).
-    <span class="fn">DstMAC</span>(<span class="str">"ff:ff:ff:ff:ff:ff"</span>).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewIP</span>().
-        <span class="fn">SrcIP</span>(<span class="str">"10.0.0.1"</span>).
-        <span class="fn">DstIP</span>(<span class="str">"10.0.0.2"</span>)).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewICMP</span>().
-        <span class="fn">Type</span>(<span class="num">8</span>).
-        <span class="fn">Code</span>(<span class="num">0</span>)).
-    <span class="fn">Packet</span>()
-
-<span class="kw">if</span> err != <span class="kw">nil</span> {
-    fmt.<span class="fn">Fatal</span>(err)
-}
-
-<span class="cmt">// 在 L2 发送完整的以太网帧</span>
-err = sendrecv.<span class="fn">Sendp</span>(pkt, <span class="str">"eth0"</span>)
-<span class="kw">if</span> err != <span class="kw">nil</span> {
-    fmt.<span class="fn">Fatal</span>(err)
-}
-fmt.<span class="fn">Println</span>(<span class="str">"以太网帧已发送！"</span>)</pre>
-          </div>
-        </div>
-
-        <h3 style="margin-top:1rem;">⚡ 快捷函数</h3>
-        <div class="code-block">
-          <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
-          <div class="code-body">
-<pre><span class="cmt">// 使用快捷函数构建 Ethernet + IP + ICMP 包，再解析为 Packet 发送</span>
-raw, _ := goscapy.<span class="fn">EtherIPICMP</span>(<span class="str">"ff:ff:ff:ff:ff:ff"</span>, <span class="str">"10.0.0.2"</span>, <span class="num">8</span>, <span class="num">0</span>)
-pkt, _ := packet.<span class="fn">Dissect</span>(raw, packet.DissectEthernet)
-sendrecv.<span class="fn">Sendp</span>(pkt, <span class="str">"eth0"</span>)</pre>
-          </div>
-        </div>
-
-        <div class="note">
-          <div class="admonition-title">📝 注意</div>
-          <strong>Send 与 Sendp 的区别：</strong>
-          <ul>
-            <li><code>Send()</code> — L3（IP 层）。不需要以太网层，操作系统会自动添加。</li>
-            <li><code>Sendp()</code> — L2（以太网帧）。必须包含以太网层，完整帧直接写入网卡。</li>
-          </ul>
-          当你需要自定义 MAC 地址、VLAN 标签或其他以太网层控制时，使用 <code>Sendp()</code>。
-        </div>
-      </div>
-
-      <!-- 7. Sendp — ARP 请求（纯 L2） -->
-      <div class="section" id="sendp-arp">
-        <div class="section-title">
-          <div class="section-dot blue"></div>
-          <h3>Sendp — ARP 请求（纯 L2）</h3>
-        </div>
-        <p>ARP 是纯 L2 协议 —— 它直接封装在以太网帧内，<strong>没有 IP 层</strong>。只能用 <code>Sendp()</code> 发送，因为 <code>Send()</code> 需要 IP 层。构建 Ethernet + ARP "who-has" 请求并发送到网络。</p>
-
-        <h3 style="margin-top:1rem;">🔨 Builder API</h3>
-        <div class="code-block">
-          <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
-          <div class="code-body">
-<pre><span class="kw">import</span> (
-    <span class="str">"fmt"</span>
-    <span class="str">"github.com/smallnest/goscapy/pkg/goscapy"</span>
-    <span class="str">"github.com/smallnest/goscapy/pkg/layers"</span>
-    <span class="str">"github.com/smallnest/goscapy/pkg/sendrecv"</span>
-)
-
-<span class="cmt">// 构建 Ethernet + ARP "who-has" 请求（纯 L2 — 无 IP 层）</span>
-pkt, err := goscapy.<span class="fn">NewEthernet</span>().
-    <span class="fn">SrcMAC</span>(<span class="str">"aa:bb:cc:dd:ee:ff"</span>).
-    <span class="fn">DstMAC</span>(<span class="str">"ff:ff:ff:ff:ff:ff"</span>). <span class="cmt">// 广播</span>
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewARP</span>().
-        <span class="fn">Op</span>(layers.ARPWhoHas).
-        <span class="fn">SrcMAC</span>(<span class="str">"aa:bb:cc:dd:ee:ff"</span>).
-        <span class="fn">SrcIP</span>(<span class="str">"192.168.1.1"</span>).
-        <span class="fn">DstMAC</span>(<span class="str">"00:00:00:00:00:00"</span>).
-        <span class="fn">DstIP</span>(<span class="str">"192.168.1.100"</span>)).
-    <span class="fn">Packet</span>()
-
-<span class="kw">if</span> err != <span class="kw">nil</span> {
-    fmt.<span class="fn">Fatal</span>(err)
-}
-
-<span class="cmt">// 在 L2 发送 ARP 请求 —— 必须用 Sendp，不能用 Send</span>
-err = sendrecv.<span class="fn">Sendp</span>(pkt, <span class="str">"eth0"</span>)
-<span class="kw">if</span> err != <span class="kw">nil</span> {
-    fmt.<span class="fn">Fatal</span>(err)
-}
-fmt.<span class="fn">Println</span>(<span class="str">"ARP who-has 192.168.1.100 已发送！"</span>)</pre>
-          </div>
-        </div>
-
-        <h3 style="margin-top:1rem;">⚡ 快捷函数</h3>
-        <div class="code-block">
-          <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
-          <div class="code-body">
-<pre><span class="cmt">// EtherARP(srcMAC, dstMAC, psrc, pdst string, op uint16)</span>
-pkt, _ := goscapy.<span class="fn">NewEthernet</span>().
-    <span class="fn">SrcMAC</span>(<span class="str">"aa:bb:cc:dd:ee:ff"</span>).
-    <span class="fn">DstMAC</span>(<span class="str">"ff:ff:ff:ff:ff:ff"</span>).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewARP</span>().
-        <span class="fn">Op</span>(layers.ARPWhoHas).
-        <span class="fn">SrcMAC</span>(<span class="str">"aa:bb:cc:dd:ee:ff"</span>).
-        <span class="fn">SrcIP</span>(<span class="str">"192.168.1.1"</span>).
-        <span class="fn">DstMAC</span>(<span class="str">"00:00:00:00:00:00"</span>).
-        <span class="fn">DstIP</span>(<span class="str">"192.168.1.100"</span>)).
-    <span class="fn">Packet</span>()
-sendrecv.<span class="fn">Sendp</span>(pkt, <span class="str">"eth0"</span>)</pre>
-          </div>
-        </div>
-
-        <div class="note">
-          <div class="admonition-title">📝 注意</div>
-          ARP 没有 IP 层 —— 它使用以太网 EtherType <code>0x0806</code> 直接封装在以太网帧内。
-          必须<strong>使用 <code>Sendp()</code></strong> 发送 ARP；<code>Send()</code> 无法发送纯 L2 协议。
-        </div>
-      </div>
-
-      <!-- 8. L2 与 L3 对比 -->
-      <div class="section" id="l2-vs-l3">
-        <div class="section-title">
-          <div class="section-dot violet"></div>
-          <h3>L2 与 L3 对比 — 如何选择</h3>
-        </div>
-        <p>理解 <code>Send()</code>（L3）和 <code>Sendp()</code>（L2）的区别对于选择正确的方式至关重要。注意：<strong>接收始终工作在 L2</strong> —— 没有单独的 L3 接收函数。</p>
-
-        <div class="table-wrapper"><table><thead><tr><th>特性</th><th><code>Send()</code> — L3</th><th><code>Sendp()</code> — L2</th></tr></thead><tbody>
-          <tr><td>需要的协议层</td><td>IP + 上层</td><td>Ethernet + 上层</td></tr>
-          <tr><td>以太网头</td><td>操作系统自动填充</td><td>必须自己提供</td></tr>
-          <tr><td>支持 ARP</td><td>❌ 不支持（ARP 没有 IP 层）</td><td>✅ 支持</td></tr>
-          <tr><td>支持 ICMP/TCP/UDP</td><td>✅ 支持</td><td>✅ 支持（需包含 Ethernet）</td></tr>
-          <tr><td>自定义 MAC 地址</td><td>❌ 不可以</td><td>✅ 完全控制</td></tr>
-          <tr><td>VLAN / Dot1Q</td><td>❌ 不可以</td><td>✅ 支持</td></tr>
-          <tr><td>底层实现</td><td><code>AF_INET</code> 原始套接字</td><td>BPF（macOS）/ <code>AF_PACKET</code>（Linux）</td></tr>
-          <tr><td>适用场景</td><td>大多数 IP 工具（ping、扫描）</td><td>ARP、自定义 L2、VLAN、MAC 伪装</td></tr>
-        </tbody></table></div>
-
-        <div class="note">
-          <div class="admonition-title">📝 注意</div>
-          <strong>接收始终是 L2。</strong> 没有 <code>Recvp()</code> —— <code>Recv()</code>、<code>OpenReceiver()</code> 和 <code>OpenFilteredReceiver()</code> 都捕获完整的以太网帧。
-          返回的 <code>Packet</code> 始终包含 Ethernet 层（回环接口上操作系统可能会去掉）。
-        </div>
-
-        <h3 style="margin-top:1rem;">🔧 同一个 ICMP 包 — 两种发送方式</h3>
-        <div class="code-block">
-          <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
-          <div class="code-body">
-<pre><span class="cmt">// L3：操作系统自动添加以太网头</span>
-l3pkt, _ := goscapy.<span class="fn">NewIP</span>().
-    <span class="fn">SrcIP</span>(<span class="str">"192.168.1.1"</span>).
-    <span class="fn">DstIP</span>(<span class="str">"192.168.1.2"</span>).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewICMP</span>().<span class="fn">Type</span>(<span class="num">8</span>).<span class="fn">Code</span>(<span class="num">0</span>)).
-    <span class="fn">Packet</span>()
-sendrecv.<span class="fn">Send</span>(l3pkt, <span class="str">"eth0"</span>)
-
-<span class="cmt">// L2：你控制完整帧，包括 MAC 地址</span>
-l2pkt, _ := goscapy.<span class="fn">NewEthernet</span>().
-    <span class="fn">SrcMAC</span>(<span class="str">"00:11:22:33:44:55"</span>).
-    <span class="fn">DstMAC</span>(<span class="str">"66:77:88:99:aa:bb"</span>).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewIP</span>().
-        <span class="fn">SrcIP</span>(<span class="str">"192.168.1.1"</span>).
-        <span class="fn">DstIP</span>(<span class="str">"192.168.1.2"</span>)).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewICMP</span>().<span class="fn">Type</span>(<span class="num">8</span>).<span class="fn">Code</span>(<span class="num">0</span>)).
-    <span class="fn">Packet</span>()
-sendrecv.<span class="fn">Sendp</span>(l2pkt, <span class="str">"eth0"</span>)</pre>
-          </div>
-        </div>
-      </div>
-
-      <!-- 9. BPF 过滤器 — CompileFilter -->
-      <div class="section" id="bpf-compile">
-        <div class="section-title">
-          <div class="section-dot blue"></div>
-          <h3>BPF 过滤器 — CompileFilter</h3>
-        </div>
-        <p><code>sniff.CompileFilter()</code> 将 BPF 过滤表达式（与 <code>tcpdump</code> 相同的语法）编译为内核级 BPF 指令。这提供了最高的捕获性能 —— 只有匹配的数据包才会传递到你的代码。</p>
-
-        <h3 style="margin-top:1rem;">🔨 编译并配合 Sniff 使用</h3>
-        <div class="code-block">
-          <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
-          <div class="code-body">
-<pre><span class="kw">import</span> (
-    <span class="str">"fmt"</span>
-    <span class="str">"time"</span>
-
-    <span class="str">"github.com/smallnest/goscapy/pkg/sniff"</span>
-)
-
-<span class="cmt">// 在启动时编译 BPF 过滤器（需要系统安装 tcpdump）</span>
-instructions, err := sniff.<span class="fn">CompileFilter</span>(<span class="str">"tcp port 80"</span>)
-<span class="kw">if</span> err != <span class="kw">nil</span> {
-    fmt.<span class="fn">Fatal</span>(<span class="str">"过滤器编译错误:"</span>, err)
-}
-
-<span class="cmt">// 使用预编译指令进行 Sniff（运行时不需要 tcpdump）</span>
-err = sniff.<span class="fn">Sniff</span>(sniff.<span class="type">SniffConfig</span>{
-    Iface:        <span class="str">"eth0"</span>,
-    Instructions: instructions,
-    Timeout:      <span class="num">10</span> * time.Second,
-}, <span class="kw">func</span>(pkt *packet.<span class="type">Packet</span>) <span class="type">bool</span> {
-    fmt.<span class="fn">Println</span>(pkt.<span class="fn">String</span>())
-    <span class="kw">return</span> <span class="kw">true</span> <span class="cmt">// true = 继续捕获</span>
-})</pre>
-          </div>
-        </div>
-
-        <h3 style="margin-top:1rem;">🔧 OpenFilteredReceiver（底层 API）</h3>
-        <div class="code-block">
-          <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
-          <div class="code-body">
-<pre><span class="kw">import</span> (
-    <span class="str">"errors"</span>
-    <span class="str">"fmt"</span>
-    <span class="str">"time"</span>
-
-    <span class="str">"github.com/smallnest/goscapy/pkg/sniff"</span>
-    <span class="str">"github.com/smallnest/goscapy/pkg/sendrecv"</span>
-)
-
-<span class="cmt">// 编译过滤器</span>
-instructions, _ := sniff.<span class="fn">CompileFilter</span>(<span class="str">"icmp"</span>)
-
-<span class="cmt">// 打开带过滤的接收器 —— 只接收 ICMP 数据包</span>
-rx, err := sendrecv.<span class="fn">OpenFilteredReceiver</span>(sendrecv.<span class="fn">LoopbackName</span>(), instructions)
-<span class="kw">if</span> err != <span class="kw">nil</span> {
-    fmt.<span class="fn">Fatal</span>(err)
-}
-<span class="kw">defer</span> rx.<span class="fn">Close</span>()
-
-<span class="cmt">// 接收过滤后的数据包</span>
-pkt, err := rx.<span class="fn">Recv</span>(<span class="num">5</span> * time.Second)
-<span class="kw">if</span> err != <span class="kw">nil</span> {
-    <span class="kw">if</span> errors.<span class="fn">Is</span>(err, sendrecv.ErrTimeout) {
-        fmt.<span class="fn">Println</span>(<span class="str">"超时内未收到匹配的数据包"</span>)
-    } <span class="kw">else</span> {
-        fmt.<span class="fn">Fatal</span>(err)
-    }
-    <span class="kw">return</span>
-}
-fmt.<span class="fn">Println</span>(<span class="str">"过滤后的数据包:"</span>, pkt.<span class="fn">String</span>())</pre>
-          </div>
-        </div>
-
-        <div class="note">
-          <div class="admonition-title">📝 注意</div>
-          <code>CompileFilter()</code> 通过调用 <code>tcpdump -dd</code> 来编译过滤器。
-          因此系统必须安装 <code>tcpdump</code>。
-          在 macOS 上，编译过滤器可能需要 <strong>root 权限</strong>。
-          为避免运行时依赖，建议在启动时预编译并重复使用指令。
-        </div>
-      </div>
-
-      <!-- 10. BPF 过滤器 — 预编译指令 -->
-      <div class="section" id="bpf-precompiled">
-        <div class="section-title">
-          <div class="section-dot amber"></div>
-          <h3>BPF 过滤器 — 预编译指令</h3>
-        </div>
-        <p>当 <code>tcpdump</code> 不可用时（容器、精简镜像），可以直接构造 <code>BPFInstruction</code> 切片。在开发机上使用 <code>tcpdump -dd</code> 生成指令，然后硬编码到程序中。</p>
-
-        <h3 style="margin-top:1rem;">🔧 生成指令</h3>
-        <div class="code-block">
-          <div class="code-header"><span class="code-lang">bash</span><button class="code-copy">Copy</button></div>
-          <div class="code-body">
-<pre><span class="cmt"># 生成 "tcp port 80" 的 BPF 指令</span>
-$ tcpdump -dd <span class="str">"tcp port 80"</span>
-{ 0x28, 0, 0, 0x0000000c },
-{ 0x15, 0, 6, 0x000086dd },
-{ 0x30, 0, 0, 0x00000014 },
-{ 0x15, 0, 15, 0x00000006 },
-{ 0x28, 0, 0, 0x00000036 },
-{ 0x15, 12, 0, 0x00000050 },
-{ 0x28, 0, 0, 0x00000038 },
-{ 0x15, 10, 11, 0x00000050 },
-...</pre>
-          </div>
-        </div>
-
-        <h3 style="margin-top:1rem;">🔧 在 Go 中硬编码</h3>
-        <div class="code-block">
-          <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
-          <div class="code-body">
-<pre><span class="cmt">// 预编译的 "tcp port 80" BPF 指令</span>
-<span class="cmt">// 通过 tcpdump -dd "tcp port 80" 生成</span>
-<span class="kw">var</span> tcpPort80Filter = []sendrecv.<span class="type">BPFInstruction</span>{
-    {Code: <span class="num">0x28</span>, Jt: <span class="num">0</span>, Jf: <span class="num">0</span>, K: <span class="num">0x0000000c</span>},
-    {Code: <span class="num">0x15</span>, Jt: <span class="num">0</span>, Jf: <span class="num">6</span>, K: <span class="num">0x000086dd</span>},
-    {Code: <span class="num">0x30</span>, Jt: <span class="num">0</span>, Jf: <span class="num">0</span>, K: <span class="num">0x00000014</span>},
-    {Code: <span class="num">0x15</span>, Jt: <span class="num">0</span>, Jf: <span class="num">15</span>, K: <span class="num">0x00000006</span>},
-    {Code: <span class="num">0x28</span>, Jt: <span class="num">0</span>, Jf: <span class="num">0</span>, K: <span class="num">0x00000036</span>},
-    {Code: <span class="num">0x15</span>, Jt: <span class="num">12</span>, Jf: <span class="num">0</span>, K: <span class="num">0x00000050</span>},
-    {Code: <span class="num">0x28</span>, Jt: <span class="num">0</span>, Jf: <span class="num">0</span>, K: <span class="num">0x00000038</span>},
-    {Code: <span class="num">0x15</span>, Jt: <span class="num">10</span>, Jf: <span class="num">11</span>, K: <span class="num">0x00000050</span>},
-}
-
-<span class="cmt">// 直接使用 —— 运行时无需 tcpdump 依赖</span>
-rx, _ := sendrecv.<span class="fn">OpenFilteredReceiver</span>(<span class="str">"eth0"</span>, tcpPort80Filter)
-<span class="kw">defer</span> rx.<span class="fn">Close</span>()</pre>
-          </div>
-        </div>
-
         <div class="tip">
           <div class="admonition-title">💡 提示</div>
-          在开发阶段用 <code>tcpdump -dd</code> 预编译过滤器，将指令嵌入到二进制文件中。
-          这消除了运行时对 <code>tcpdump</code> 的依赖，非常适合生产部署和精简容器镜像。
+          设置 <code>FirstOnly: true</code> 可在首次匹配后停止；<code>Match</code> 为 <code>nil</code> 时接受到达接收器的所有包。
         </div>
       </div>
 
-      <!-- 11. 常用 BPF 过滤表达式 -->
-      <div class="section" id="bpf-cheatsheet">
+      <div class="section" id="取消">
         <div class="section-title">
-          <div class="section-dot teal"></div>
-          <h3>常用 BPF 过滤表达式</h3>
+          <div class="section-dot amber"></div>
+          <h3>截止时间和取消</h3>
         </div>
-        <p>常用 BPF 过滤表达式速查表。所有表达式均可通过 <code>sniff.CompileFilter()</code> 或 <code>tcpdump -dd</code> 编译。</p>
-
-        <div class="table-wrapper"><table><thead><tr><th>过滤器</th><th>说明</th></tr></thead><tbody>
-          <tr><td><code>"tcp port 80"</code></td><td>捕获 80 端口的 TCP 流量（HTTP）</td></tr>
-          <tr><td><code>"tcp port 443"</code></td><td>捕获 443 端口的 TCP 流量（HTTPS）</td></tr>
-          <tr><td><code>"udp port 53"</code></td><td>捕获 DNS 查询（UDP 53 端口）</td></tr>
-          <tr><td><code>"icmp"</code></td><td>捕获所有 ICMP 数据包（ping）</td></tr>
-          <tr><td><code>"host 192.168.1.1"</code></td><td>捕获指定主机的所有流量</td></tr>
-          <tr><td><code>"src host 10.0.0.1"</code></td><td>捕获指定源 IP 的流量</td></tr>
-          <tr><td><code>"dst port 22"</code></td><td>捕获目标为 SSH 端口的流量</td></tr>
-          <tr><td><code>"net 192.168.0.0/16"</code></td><td>捕获子网内的所有流量</td></tr>
-          <tr><td><code>"tcp"</code></td><td>捕获所有 TCP 流量</td></tr>
-          <tr><td><code>"udp"</code></td><td>捕获所有 UDP 流量</td></tr>
-          <tr><td><code>"arp"</code></td><td>捕获所有 ARP 数据包</td></tr>
-          <tr><td><code>"tcp port 80 and host 10.0.0.1"</code></td><td>使用 <code>and</code> 组合条件</td></tr>
-          <tr><td><code>"tcp port 80 or tcp port 443"</code></td><td>使用 <code>or</code> 组合条件</td></tr>
-          <tr><td><code>"not port 22"</code></td><td>使用 <code>not</code> 排除 SSH 流量</td></tr>
-          <tr><td><code>"tcp[tcpflags] &amp; tcp-syn != 0"</code></td><td>仅捕获 TCP SYN 数据包</td></tr>
-        </tbody></table></div>
-      </div>
-
-      <!-- 12. 错误处理 -->
-      <div class="section" id="error-handling">
-        <div class="section-title">
-          <div class="section-dot violet"></div>
-          <h3>错误处理</h3>
-        </div>
-        <p>生产环境代码应处理常见错误：超时、接口不存在、权限不足。以下是一个适用于所有发送/接收操作的健壮错误处理模式。</p>
-
-        <h3 style="margin-top:1rem;">🔧 超时与错误检测</h3>
         <div class="code-block">
           <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
           <div class="code-body">
-<pre><span class="kw">import</span> (
-    <span class="str">"errors"</span>
-    <span class="str">"fmt"</span>
-    <span class="str">"time"</span>
+<pre>ctx, cancel := context.<span class="fn">WithTimeout</span>(context.<span class="fn">Background</span>(), <span class="num">2</span>*time.Second)
+<span class="kw">defer</span> <span class="fn">cancel</span>()
 
-    <span class="str">"github.com/smallnest/goscapy/pkg/goscapy"</span>
-    <span class="str">"github.com/smallnest/goscapy/pkg/sendrecv"</span>
-)
-
-<span class="cmt">// 构建数据包</span>
-pkt, err := goscapy.<span class="fn">NewIP</span>().
-    <span class="fn">SrcIP</span>(<span class="str">"127.0.0.1"</span>).
-    <span class="fn">DstIP</span>(<span class="str">"127.0.0.1"</span>).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewICMP</span>().
-        <span class="fn">Type</span>(<span class="num">8</span>).
-        <span class="fn">Code</span>(<span class="num">0</span>)).
-    <span class="fn">Packet</span>()
+cfg.Timeout = <span class="num">10</span> * time.Second
+reply, err := cfg.<span class="fn">FirstResponse</span>(ctx, ping)
 <span class="kw">if</span> err != <span class="kw">nil</span> {
-    fmt.<span class="fn">Fatal</span>(<span class="str">"构建错误:"</span>, err)
-}
-
-<span class="cmt">// SendRecv1 完整错误处理</span>
-_, resp, err := sendrecv.<span class="fn">SendRecv1</span>(pkt, sendrecv.<span class="fn">LoopbackName</span>(), <span class="num">3</span>*time.Second)
-<span class="kw">switch</span> {
-<span class="kw">case</span> err == <span class="kw">nil</span> &amp;&amp; resp != <span class="kw">nil</span>:
-    fmt.<span class="fn">Println</span>(<span class="str">"响应:"</span>, resp.<span class="fn">String</span>())
-<span class="kw">case</span> err == <span class="kw">nil</span> &amp;&amp; resp == <span class="kw">nil</span>:
-    fmt.<span class="fn">Println</span>(<span class="str">"已发送但超时内未收到响应"</span>)
-<span class="kw">case</span> errors.<span class="fn">Is</span>(err, sendrecv.ErrTimeout):
-    fmt.<span class="fn">Println</span>(<span class="str">"操作超时"</span>)
-<span class="kw">default</span>:
-    fmt.<span class="fn">Println</span>(<span class="str">"错误:"</span>, err)
-    <span class="cmt">// 常见错误:</span>
-    <span class="cmt">//   - "sendrecv: open receiver: ..." → 接口不存在</span>
-    <span class="cmt">//   - "operation not permitted"     → 需要 root/sudo</span>
-    <span class="cmt">//   - "no such device"             → 错误的接口名</span>
+    <span class="fn">log.Fatal</span>(err) <span class="cmt">// 上下文超时或取消会在此返回</span>
 }</pre>
           </div>
         </div>
-
-        <div class="tip">
-          <div class="admonition-title">💡 提示</div>
-          <ul>
-            <li>始终使用 <code>errors.Is(err, sendrecv.ErrTimeout)</code> —— 不要用 <code>==</code> 比较。</li>
-            <li>使用 <code>sendrecv.LoopbackName()</code> 编写跨平台代码，macOS 上为 <code>lo0</code>，Linux 上为 <code>lo</code>。</li>
-            <li>原始套接字操作需要 <strong>root 权限</strong>。使用 <code>sudo</code> 运行或在 Linux 上设置 <code>CAP_NET_RAW</code>。</li>
-          </ul>
+        <div class="note">
+          <div class="admonition-title">📝 注意</div>
+          上下文截止时间和 <code>cfg.Timeout</code> 中较早到达者结束收集窗口。接收器错误和权限错误会以 error 返回。
         </div>
       </div>
 
+      <div class="section" id="过滤器">
+        <div class="section-title">
+          <div class="section-dot blue"></div>
+          <h3>内核 BPF 过滤器</h3>
+        </div>
+        <p>使用 <code>Filter</code> 在数据包进入 Go 处理前由内核过滤，减少用户态接收量。</p>
+        <div class="code-block">
+          <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
+          <div class="code-body">
+<pre>instructions, err := sniff.<span class="fn">CompileFilter</span>(<span class="str">"icmp"</span>)
+<span class="kw">if</span> err != <span class="kw">nil</span> {
+    <span class="fn">log.Fatal</span>(err)
+}
+cfg.Filter = instructions
+reply, err = cfg.<span class="fn">FirstResponse</span>(ctx, ping)</pre>
+          </div>
+        </div>
+        <div class="tip">
+          <div class="admonition-title">💡 提示</div>
+          导入 <code>pkg/sniff</code> 可使用 <code>CompileFilter</code>，也可以直接传入预编译的 <code>sendrecv.BPFInstruction</code>。
+        </div>
+      </div>
+
+      <div class="section" id="l2">
+        <div class="section-title">
+          <div class="section-dot violet"></div>
+          <h3>L2 帧和单向发送</h3>
+        </div>
+        <p>
+          L3 的 <code>Send</code> 接收从 IP 开始的数据包，由操作系统添加以太网头。
+          发送完整以太网帧时设置 <code>L2: true</code> 或使用 <code>Sendp</code>。
+        </p>
+        <div class="code-block">
+          <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
+          <div class="code-body">
+<pre>frame := goscapy.<span class="fn">New</span>(
+    goscapy.<span class="fn">Ethernet</span>(<span class="str">"02:00:00:00:00:01"</span>, <span class="str">"02:00:00:00:00:02"</span>),
+    goscapy.<span class="fn">IP</span>(<span class="str">"192.0.2.1"</span>, <span class="str">"192.0.2.2"</span>),
+    goscapy.<span class="fn">ICMP</span>(<span class="num">8</span>, <span class="num">0</span>),
+)
+
+<span class="cmt">// 单向发送</span>
+err := sendrecv.<span class="fn">Send</span>(frame, iface)  <span class="cmt">// L3：IP 及以上</span>
+err = sendrecv.<span class="fn">Sendp</span>(frame, iface) <span class="cmt">// L2：完整以太网帧</span>
+
+<span class="cmt">// L2 请求响应</span>
+l2cfg := sendrecv.<span class="type">SendRecvConfig</span>{
+    Interface: iface,
+    Timeout:   time.Second,
+    L2:        true,
+    Match:     sendrecv.<span class="fn">DefaultMatch</span>(frame),
+}
+reply, err := l2cfg.<span class="fn">FirstResponse</span>(ctx, frame)</pre>
+          </div>
+        </div>
+        <div class="note">
+          <div class="admonition-title">📝 注意</div>
+          旧辅助函数（<code>SendRecv</code>、<code>SendRecv1</code>、<code>Sr</code>、<code>Srp</code> 及 flood 变体）继续保留以兼容已有代码。新代码可以使用配置对象的方法。
+        </div>
+      </div>
     </main>
 
     <p class="footer">
       <span class="footer-links">
-        <a href="../../zh/index.html">首页</a>
+        <a href="../index.html">首页</a>
         <a href="https://github.com/smallnest/goscapy" target="_blank" rel="noopener">GitHub</a>
-        <a href="https://pkg.go.dev/github.com/smallnest/goscapy" target="_blank" rel="noopener">Go Reference</a>
+        <a href="https://pkg.go.dev/github.com/smallnest/goscapy/pkg/sendrecv" target="_blank" rel="noopener">Go Reference</a>
+        <a href="https://github.com/smallnest/goscapy/blob/main/LICENSE">MIT 许可证</a>
       </span>
-      &copy; 2026 goscapy 贡献者。基于 MIT 协议授权。
+      &copy; 2026 goscapy 贡献者。基于 MIT 许可证发布。
     </p>
-
   </div>
 
   <script src="../../js/particles.js"></script>

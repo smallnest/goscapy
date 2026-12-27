@@ -6,7 +6,8 @@ package main
 import (
 	"fmt"
 
-	"github.com/smallnest/goscapy/pkg/goscapy"
+	"github.com/smallnest/goscapy"
+	builder "github.com/smallnest/goscapy/pkg/goscapy"
 	"github.com/smallnest/goscapy/pkg/layers/tls"
 )
 
@@ -37,14 +38,14 @@ func main() {
 
 	// 2. 使用 Builder API 构建 TLS 记录
 	fmt.Println("--- 2. 构建 TLS 记录 ---")
-	tlsPkt := goscapy.NewTLS().
+	tlsPkt := builder.NewTLS().
 		Handshake(tls.HandshakeTypeClientHello, chBody)
 
-	pkt := goscapy.NewIP().
-		SrcIP("192.168.1.100").
-		DstIP("93.184.216.34").
-		Over(goscapy.NewTCP().SrcPort(54321).DstPort(443)).
-		Over(tlsPkt)
+	pkt := goscapy.New(
+		goscapy.IP("192.168.1.100", "93.184.216.34"),
+		goscapy.TCP(54321, 443),
+		tlsPkt,
+	)
 
 	raw, err := pkt.Build()
 	if err != nil {
@@ -87,7 +88,7 @@ func main() {
 
 	// 5. 构建和解析 Alert
 	fmt.Println("--- 5. TLS Alert ---")
-	alertPkt := goscapy.NewTLS().
+	alertPkt := builder.NewTLS().
 		ContentType(tls.ContentTypeAlert).
 		Alert(tls.AlertLevelFatal, tls.AlertHandshakeFailure)
 

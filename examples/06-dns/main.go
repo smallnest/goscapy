@@ -17,7 +17,8 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/smallnest/goscapy/pkg/goscapy"
+	"github.com/smallnest/goscapy"
+	builder "github.com/smallnest/goscapy/pkg/goscapy"
 	"github.com/smallnest/goscapy/pkg/layers/dns"
 )
 
@@ -56,20 +57,12 @@ func main() {
 	}
 
 	// 使用 Builder API 构建完整的 DNS 查询包
-	dnsPkt := goscapy.NewEthernet().
-		DstMAC("00:aa:bb:cc:dd:ee").
-		SrcMAC("00:11:22:33:44:55").
-		Over(goscapy.NewIP().
-			SrcIP("192.168.1.100").
-			DstIP("8.8.8.8"). // Google DNS 服务器
-			Proto(17)).       // UDP
-		Over(goscapy.NewUDP().
-			SrcPort(54321).
-			DstPort(53)). // DNS 端口
-		Over(goscapy.NewDNS().
-			ID(0x1234).           // 事务 ID
-			Flags(0x0100).        // 标志: 标准查询, RD=1
-			Questions(questions)) // 设置查询问题
+	dnsPkt := goscapy.New(
+		goscapy.Ethernet("00:11:22:33:44:55", "00:aa:bb:cc:dd:ee"),
+		goscapy.IP("192.168.1.100", "8.8.8.8"),
+		goscapy.UDP(54321, 53),
+		builder.NewDNS().ID(0x1234).Flags(0x0100).Questions(questions),
+	)
 
 	dnsBytes, err := dnsPkt.Build()
 	if err != nil {
@@ -96,19 +89,12 @@ func main() {
 		},
 	}
 
-	aaaaPkt := goscapy.NewEthernet().
-		DstMAC("00:aa:bb:cc:dd:ee").
-		SrcMAC("00:11:22:33:44:55").
-		Over(goscapy.NewIP().
-			SrcIP("192.168.1.100").
-			DstIP("8.8.8.8").
-			Proto(17)).
-		Over(goscapy.NewUDP().
-			SrcPort(54321).
-			DstPort(53)).
-		Over(goscapy.NewDNS().
-			ID(0x5678).
-			Questions(aaaaQuestions))
+	aaaaPkt := goscapy.New(
+		goscapy.Ethernet("00:11:22:33:44:55", "00:aa:bb:cc:dd:ee"),
+		goscapy.IP("192.168.1.100", "8.8.8.8"),
+		goscapy.UDP(54321, 53),
+		builder.NewDNS().ID(0x5678).Questions(aaaaQuestions),
+	)
 
 	aaaaBytes, err := aaaaPkt.Build()
 	if err != nil {
@@ -128,7 +114,7 @@ func main() {
 		{Name: "example.com", Type: dns.QtypeA, Class: dns.QclassIN},
 	}
 
-	shortcutBytes, err := goscapy.EtherIPUDPDNS(
+	shortcutBytes, err := builder.EtherIPUDPDNS(
 		"00:11:22:33:44:55", // 源 MAC
 		"00:aa:bb:cc:dd:ee", // 目标 MAC
 		"192.168.1.100",     // 源 IP
@@ -155,21 +141,16 @@ func main() {
 		{Name: "example.com", Type: dns.QtypeMX, Class: dns.QclassIN},
 	}
 
-	multiPkt := goscapy.NewDNS().
+	multiPkt := builder.NewDNS().
 		ID(0xABCD).
 		Questions(multiQuestions)
 
-	pkt := goscapy.NewEthernet().
-		DstMAC("00:aa:bb:cc:dd:ee").
-		SrcMAC("00:11:22:33:44:55").
-		Over(goscapy.NewIP().
-			SrcIP("192.168.1.100").
-			DstIP("8.8.8.8").
-			Proto(17)).
-		Over(goscapy.NewUDP().
-			SrcPort(54321).
-			DstPort(53)).
-		Over(multiPkt)
+	pkt := goscapy.New(
+		goscapy.Ethernet("00:11:22:33:44:55", "00:aa:bb:cc:dd:ee"),
+		goscapy.IP("192.168.1.100", "8.8.8.8"),
+		goscapy.UDP(54321, 53),
+		multiPkt,
+	)
 
 	multiBytes, err := pkt.Build()
 	if err != nil {

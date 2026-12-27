@@ -28,6 +28,10 @@ test-cover-html: test-cover
 bench:
 	go test -bench=. -benchmem ./...
 
+.PHONY: bench100
+bench100:
+	go test -run='^$$' -bench=. -benchtime=100x -benchmem ./...
+
 # --- Code Quality ---
 lint:
 	golangci-lint run ./...
@@ -59,6 +63,7 @@ help:
 	@echo "  test-cover       Run tests with coverage profile"
 	@echo "  test-cover-html  Generate HTML coverage report"
 	@echo "  bench            Run benchmarks"
+	@echo "  bench100         Run each benchmark for 100 iterations"
 	@echo "  lint             Run golangci-lint"
 	@echo "  fmt              Format code (gofmt + goimports)"
 	@echo "  vet              Run go vet"

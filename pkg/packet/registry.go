@@ -85,6 +85,7 @@ type nextRule struct {
 type protoSpec struct {
 	build          BuildHooks
 	factory        LayerFactory
+	layout         *layout
 	dissector      DissectorFunc
 	nextRules      []nextRule
 	bindings       map[string][]BindingRule
@@ -101,7 +102,14 @@ func RegisterLayer(proto string, factory LayerFactory) { defaultRegistry.Registe
 
 // RegisterLayer configures this registry only. See [RegisterLayer].
 func (r *Registry) RegisterLayer(proto string, factory LayerFactory) {
-	r.specFor(proto).factory = factory
+	spec := r.specFor(proto)
+	spec.factory = factory
+	spec.layout = nil
+	if factory != nil {
+		if probe := factory(); probe != nil {
+			spec.layout = probe.layout
+		}
+	}
 }
 
 // RegisterNextLayer registers a mapping from a key field value to the next

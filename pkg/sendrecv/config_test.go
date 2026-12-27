@@ -43,6 +43,32 @@ func (r *scriptedReceiver) Close() error {
 	return nil
 }
 
+func TestResponseMethodsCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	cfg := SendRecvConfig{Interface: "unused", Timeout: time.Second}
+	pkt := packet.New()
+	if response, err := cfg.FirstResponse(ctx, pkt); response != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("FirstResponse = %v, %v", response, err)
+	}
+	if cfg.FirstOnly {
+		t.Fatal("FirstResponse changed the caller's configuration")
+	}
+	if responses, err := cfg.Responses(ctx, pkt); responses != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("Responses = %v, %v", responses, err)
+	}
+}
+
+func TestLegacyExchangeValidation(t *testing.T) {
+	pkt := packet.New()
+	for _, exchange := range []func(*packet.Packet, string, time.Duration, MatchFunc) (*packet.Packet, *packet.Packet, error){Sr1, Srp1} {
+		sent, response, err := exchange(pkt, "", time.Second, nil)
+		if sent != pkt || response != nil || err == nil {
+			t.Fatalf("expected original packet and validation error, got %v, %v, %v", sent, response, err)
+		}
+	}
+}
+
 func TestSendRecvWithConfig(t *testing.T) {
 	sent, skipped, matched := packet.New(), packet.New(), packet.New()
 	rx := &scriptedReceiver{packets: []*packet.Packet{skipped, matched}, err: io.EOF}

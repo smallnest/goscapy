@@ -5,20 +5,20 @@
 [![Go Version](https://img.shields.io/badge/Go-%3E%3D1.26-blue)](https://go.dev/)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-A pure Go library for crafting, dissecting, sending, receiving, and sniffing network packets. goscapy provides an idiomatic Go API with type-safe builders and one-liner shortcut functions.
+A pure Go library for crafting, dissecting, sending, receiving, and sniffing network packets. goscapy provides a small root-package API for common tasks, plus complete protocol builders and lower-level packages when you need them.
 
 ## Features
 
-- **Builder API** — fluent method chaining for type-safe, explicit packet construction
-- **Shortcut Functions** — one-liners for common protocol stacks with sensible defaults
-- **Packet Dissect** — parse raw bytes into structured packets with auto protocol detection
-- **Send & Receive** — send and receive packets via raw sockets (L2 and L3)
-- **Packet Sniffing** — capture live traffic with callback or channel-based APIs, plus BPF filter support
-- **Offline Sniffing** — replay pcap/pcapng files through the same handler/filter pipeline
+- **Unified Root API** — compose layers with `goscapy.New`, parse with `Parse`/`ParseAs`, and read typed fields with `Field[T]`
+- **Full Builder API** — fluent method chaining, one-line shortcuts, and 100+ protocol layer definitions
+- **Validation** — check required conditional fields and MAC/IPv4/IPv6 encoding with `pkt.Validate()`
+- **Send & Receive** — configure one exchange and call `FirstResponse` or `Responses`; L2 and L3 raw sockets
+- **Packet Sniffing** — iterate synchronously with range-over-func, or use callback, channel, and `Capture` APIs
+- **Offline Sniffing** — replay pcap/pcapng files with the same iterator and filter pipeline
 - **Fragmentation** — `Fragment`/`Fragment6` split large packets into IPv4/IPv6 fragments
 - **Answering Machine** — sniff→match→reply framework for service emulation and honeypots
 - **Debug & Introspection** — `Hexdump`, `Show2` (rebuild-and-display), `Ls`/`FieldNames`, JSON export, tcpdump/Wireshark bridge
-- **Auto Checksums** — IP, TCP, UDP, ICMP, IGMP, and SCTP (CRC32c) checksums computed automatically
+- **Auto Checksums** — IP, TCP, UDP, ICMP, ICMPv6, IGMP, and SCTP (CRC32c) checksums computed automatically
 - **Layer Binding** — automatic field inference between adjacent layers (e.g., IP over Ethernet → EtherType=0x0800)
 - **Cross-Platform** — Darwin (macOS) and Linux with platform-specific raw socket implementations
 
@@ -44,61 +44,94 @@ go get github.com/smallnest/goscapy
 
 ## Quick Start
 
-### Build a Packet (Builder API)
+### Build and parse a packet
+
+Import the module root. Pass layers from outermost to innermost, with source
+before destination. `New` returns a packet; `Build` serializes it to bytes.
 
 ```go
-// Ethernet + IP + ICMP Echo Request
-pkt, err := goscapy.NewEthernet().
-    SrcMAC("aa:bb:cc:dd:ee:ff").
-    DstMAC("ff:ff:ff:ff:ff:ff").
-    Over(goscapy.NewIP().SrcIP("192.168.1.1").DstIP("8.8.8.8")).
-    Over(goscapy.NewICMP().Type(8).Code(0)).
-    Build()
+package main
+
+import (
+    "fmt"
+    "log"
+
+    "github.com/smallnest/goscapy"
+)
+
+func main() {
+    pkt := goscapy.New(
+        goscapy.Ethernet("02:00:00:00:00:01", "02:00:00:00:00:02"),
+        goscapy.IP("192.0.2.1", "192.0.2.2").TTL(42),
+        goscapy.UDP(12345, 9000),
+        goscapy.Raw([]byte("hello")),
+    )
+    raw, err := pkt.Build()
+    if err != nil {
+        log.Fatal(err)
+    }
+    decoded, err := goscapy.Parse(raw)
+    if err != nil {
+        log.Fatal(err)
+    }
+    fmt.Println(decoded)
+}
 ```
 
-### Build a Packet (Shortcut)
+`Parse` expects an Ethernet frame. For bare IP packets use `ParseAs(raw, "IP")`
+or `ParseAs(raw, "IPv6")`. Pass `pkt`, not `raw`, to `sendrecv.Send` or `sendrecv.Sendp`.
+
+`New` also accepts builders from `pkg/goscapy` and layers from `pkg/layers`.
+It binds fields on the supplied layers without copying them. Use fresh layers
+for independent packets. Existing `Over` chains and shortcuts still work.
+For IPv6 Echo exchanges, compose `goscapy.IPv6`, `goscapy.ICMPv6`, and
+`goscapy.ICMPv6Echo`.
+
+### Read a field
 
 ```go
-// Same as above, in one line
-pkt, err := goscapy.EtherIPICMP("ff:ff:ff:ff:ff:ff", "8.8.8.8", 8, 0)
+if port, ok := goscapy.Field[uint16](decoded, "UDP", "dport"); ok {
+    fmt.Println(port)
+}
 ```
 
-### Dissect a Packet
+`Field[T]` reads the first matching layer without converting the value. A nil
+packet, missing layer or field, or failed type assertion returns `ok == false`.
+A zero port still returns `true`. Use `GetNthLayer` for inner headers.
 
-```go
-raw := []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, ...} // raw bytes
-pkt, err := packet.Dissect(raw, packet.DissectEthernet)
-fmt.Println(pkt.String()) // "Ethernet / IP / ICMP"
-```
+### Validate and receive responses
 
-### Send a Packet
+`pkt.Validate()` checks MAC, IPv4 and IPv6 field encoding and required
+conditional fields without sending anything. Always check `Build` errors too.
 
-```go
-pkt, _ := goscapy.EtherIPICMP("ff:ff:ff:ff:ff:ff", "8.8.8.8", 8, 0)
-sendrecv.Send(pkt, "eth0")  // send at L3 (IP level)
-sendrecv.Sendp(pkt, "eth0") // send at L2 (Ethernet)
-```
+For `pkg/sendrecv`, configure the interface and a positive `Timeout` once.
+Call `cfg.FirstResponse(ctx, pkt)` for one result or `cfg.Responses(ctx, pkt)`
+for a slice. Each call sends the packet. A timeout without a response returns
+`nil, nil`. `Responses` honors `FirstOnly` and can return partial results with an
+error. A nil `Match` accepts every packet; `sendrecv.DefaultMatch(pkt)` uses
+the same matching rules as `Sr`, including IPv4 and IPv6 replies, ICMP and
+ICMPv6 Echo, and TCP SYN-ACK or RST for a SYN probe. Set `L2` for Ethernet frames.
 
 ### Sniff Packets
 
-```go
-// Callback-based
-sniff.Sniff(sniff.SniffConfig{
-    Iface:   "eth0",
-    Filter:  "icmp",
-    Timeout: 10 * time.Second,
-}, func(pkt *packet.Packet) bool {
-    fmt.Println(pkt)
-    return true // continue sniffing
-})
+Use `github.com/smallnest/goscapy/pkg/sniff` for both files and live capture.
+With a `context.Context` named `ctx`, iterate over a pcap or pcapng file:
 
-// Channel-based
-ch, stop := sniff.SniffChan(sniff.SniffConfig{Iface: "eth0", Count: 5})
-defer stop()
-for pkt := range ch {
-    fmt.Println(pkt)
+```go
+cfg := sniff.OfflineConfig{Path: "capture.pcap", Count: 5}
+for pkt, err := range cfg.Packets(ctx) {
+    if err != nil {
+        return err
+    }
+    fmt.Println(pkt.Summary())
 }
 ```
+
+For live capture, change only `cfg` to `sniff.SniffConfig{Iface: "eth0", Count: 5}`.
+Iteration is synchronous. `break` releases the file or receiver without a separate
+stop call. Errors, including cancellation, yield a final `(nil, err)` unless you
+already exited the loop. `cfg.PacketsFrom(ctx, reader)` reads an offline capture
+from an `io.Reader` without closing it. Callback and channel APIs remain available.
 
 ## Documentation
 
@@ -108,11 +141,12 @@ Full documentation is available at [pkg.go.dev/github.com/smallnest/goscapy](htt
 
 | Package | Description |
 |---------|-------------|
-| `pkg/goscapy` | Builder API and shortcut functions |
+| `goscapy` (module root) | `New`, common layers, `Parse`, `ParseAs`, `Field` |
+| `pkg/goscapy` | Complete protocol builders and shortcut functions |
 | `pkg/packet` | Core packet/layer types, build, dissect, field binding |
 | `pkg/layers` | Protocol layer definitions (Ethernet, ARP, IP, TCP, UDP, ICMP, Raw) |
-| `pkg/sendrecv` | Raw socket send/receive (Send, Sendp, Recv, SendRecv, SrLoop, SrFlood) |
-| `pkg/sniff` | Packet sniffing with BPF filter support, plus offline pcap replay |
+| `pkg/sendrecv` | Raw socket send/receive, config-driven exchanges, match functions, batch I/O |
+| `pkg/sniff` | Live/offline packet iterators, callbacks, channels, and BPF filtering |
 | `pkg/bpf` | Pure-Go classic BPF assembler and interpreter (no tcpdump dependency) |
 | `pkg/packetlist` | Batch container for captured packets: filter, sessions, statistics, pcap I/O |
 | `pkg/external` | Bridge packets to tcpdump/tshark/Wireshark for inspection |
@@ -137,11 +171,13 @@ Full documentation is available at [pkg.go.dev/github.com/smallnest/goscapy](htt
 | Builder | Key Methods |
 |---------|-------------|
 | `EthernetBuilder` | `SrcMAC`, `DstMAC`, `Type` |
-| `IPBuilder` | `SrcIP`, `DstIP`, `TTL`, `Proto`, `ID` |
+| `IPBuilder` | `SrcIP`, `DstIP`, `TTL`, `Proto`, `ID`, `Frag` |
 | `ICMPBuilder` | `Type`, `Code`, `ID`, `Seq` |
-| `TCPBuilder` | `SrcPort`, `DstPort`, `Flags`, `Seq`, `Ack`, `Window` |
+| `TCPBuilder` | `SrcPort`, `DstPort`, `Flags`, `Seq`, `Ack`, `Window`, `Options` |
 | `UDPBuilder` | `SrcPort`, `DstPort` |
 | `ARPBuilder` | `Op`, `SrcMAC`, `SrcIP`, `DstMAC`, `DstIP` |
+| `IPv6Builder` | `SrcIP`, `DstIP`, `NH`, `HLim`, `TC`, `FL` |
+| `ICMPv6Builder` | `Type`, `Code` |
 
 ## Platform Support
 
@@ -165,11 +201,18 @@ make test          # Run all tests
 make test-race     # Run tests with race detector
 make test-cover    # Run tests with coverage profile
 make bench         # Run benchmarks
+make bench100      # Run each benchmark for 100 iterations with allocation stats
 make lint          # Run golangci-lint
 make fmt           # Format code
 make vet           # Run go vet
 make check         # Run fmt + vet + lint + test
 ```
+
+For a quick comparison of the root API, run
+`go test -run='^$' -bench=BenchmarkPacket -benchmem -benchtime=100x -count=5 .`.
+The benchmark uses a 1500-byte Ethernet/IPv4/UDP frame. `Build` allocates an
+output slice. `BuildInto` reuses a buffer, so consume or copy the result before
+writing the next frame into that buffer.
 
 ## License
 

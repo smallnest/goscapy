@@ -84,7 +84,7 @@
                                 <h4>✅ 自动校验和</h4>
                             </div>
                             <p>
-                                IP、TCP、UDP、ICMP、ICMPv6 和 IPv6 校验和在序列化时自动计算，无需手动处理。
+                                IP、TCP、UDP、ICMP、ICMPv6 和 IPv6 的校验和及派生字段在序列化时自动计算，无需手动处理。
                             </p>
                         </div>
                         <div class="card">
@@ -187,7 +187,7 @@ ans.<span class="fn">show</span>()</pre>
                                 <span class="compare-lang"
                                     >🦎 goscapy（本项目）</span
                                 >
-                                <span class="compare-lines">~3 行</span>
+                                <span class="compare-lines">~12 行</span>
                             </div>
                             <div class="code-block">
                                 <div class="code-header">
@@ -196,15 +196,18 @@ ans.<span class="fn">show</span>()</pre>
                                 </div>
                                 <div class="code-body">
                                     <pre><span class="cmt">// 构建 + 发送 + 接收第一个回复</span>
-pkt := goscapy.<span class="fn">NewIP</span>().
-    <span class="fn">DstIP</span>(<span class="str">"8.8.8.8"</span>).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewICMP</span>().
-        <span class="fn">Type</span>(<span class="num">8</span>).<span class="fn">Code</span>(<span class="num">0</span>)).
-    <span class="fn">Packet</span>()
-
-_, resp, _ := sendrecv.<span class="fn">SendRecv1</span>(
-    pkt, <span class="str">"en0"</span>, <span class="num">3</span>*time.Second)
-fmt.<span class="fn">Println</span>(resp.<span class="fn">Summary</span>())</pre>
+pkt := goscapy.<span class="fn">New</span>(
+    goscapy.<span class="fn">IP</span>(<span class="str">"0.0.0.0"</span>, <span class="str">"8.8.8.8"</span>),
+    goscapy.<span class="fn">ICMP</span>(<span class="num">8</span>, <span class="num">0</span>),
+)
+reply, err := sendrecv.<span class="type">SendRecvConfig</span>{
+    Interface: <span class="str">"en0"</span>,
+    Timeout:   <span class="num">3</span> * time.Second,
+    Match:     sendrecv.<span class="fn">DefaultMatch</span>(pkt),
+}.<span class="fn">FirstResponse</span>(context.<span class="fn">Background</span>(), pkt)
+if err == <span class="kw">nil</span> &amp;&amp; reply != <span class="kw">nil</span> {
+    fmt.<span class="fn">Println</span>(reply.<span class="fn">Summary</span>())
+}</pre>
                                 </div>
                             </div>
                         </div>
@@ -260,7 +263,7 @@ fmt.<span class="fn">Println</span>(resp.<span class="fn">Summary</span>())</pre
                                 <tr>
                                     <td>构建 ICMP 包</td>
                                     <td>1 行</td>
-                                    <td>1 条链式调用</td>
+                                    <td>1 次 <code>New</code> 调用</td>
                                     <td>手动结构体 + 序列化</td>
                                 </tr>
                                 <tr>
@@ -272,7 +275,7 @@ fmt.<span class="fn">Println</span>(resp.<span class="fn">Summary</span>())</pre
                                 <tr>
                                     <td>发送 + 接收</td>
                                     <td><code>sr1()</code></td>
-                                    <td><code>SendRecv1()</code></td>
+                                    <td><code>FirstResponse()</code></td>
                                     <td>套接字 + 读取循环</td>
                                 </tr>
                                 <tr>
@@ -325,18 +328,14 @@ fmt.<span class="fn">Println</span>(resp.<span class="fn">Summary</span>())</pre
                             </thead>
                             <tbody>
                                 <tr>
-                                    <td>
-                                        <strong>包构建 (Builder API)</strong>
-                                    </td>
-                                    <td>链式 Builder + 快捷函数</td>
+                                    <td><strong>包构建</strong></td>
+                                    <td>根包辅助函数 + 完整 Builder</td>
                                     <td>需手写 <code>SerializeTo()</code></td>
                                     <td>需手写 struct marshal</td>
                                 </tr>
                                 <tr>
                                     <td><strong>包解析 (Dissector)</strong></td>
-                                    <td>
-                                        <code>packet.Dissect()</code> 自动分层
-                                    </td>
+                                    <td><code>goscapy.Parse()</code> + 类型化字段</td>
                                     <td>强大的 DecodingLayerParser</td>
                                     <td>仅 icmp/ipv4 提供 Message 解析</td>
                                 </tr>
@@ -621,10 +620,10 @@ fmt.<span class="fn">Println</span>(resp.<span class="fn">Summary</span>())</pre
                 <div class="section" id="quickstart">
                     <div class="section-title">
                         <div class="section-dot amber"></div>
-                        <h3>一行代码构建数据包</h3>
+                        <h3>构建、解析和读取字段</h3>
                     </div>
 
-                    <h3 style="margin-top: 1rem">🔨 Builder API</h3>
+                    <h3 style="margin-top: 1rem">🔨 组合协议层</h3>
                     <div class="code-block">
                         <div class="code-header">
                             <span class="code-lang">go</span>
@@ -632,50 +631,38 @@ fmt.<span class="fn">Println</span>(resp.<span class="fn">Summary</span>())</pre
                         </div>
                         <div class="code-body">
                             <pre><span class="cmt">// Ethernet + IP + ICMP Echo Request</span>
-pkt, err := <span class="fn">goscapy.NewEthernet</span>().
-    <span class="fn">SrcMAC</span>(<span class="str">"aa:bb:cc:dd:ee:ff"</span>).
-    <span class="fn">DstMAC</span>(<span class="str">"ff:ff:ff:ff:ff:ff"</span>).
-    <span class="fn">Over</span>(<span class="fn">goscapy.NewIP</span>().
-        <span class="fn">SrcIP</span>(<span class="str">"192.168.1.1"</span>).
-        <span class="fn">DstIP</span>(<span class="str">"8.8.8.8"</span>)).
-    <span class="fn">Over</span>(<span class="fn">goscapy.NewICMP</span>().
-        <span class="fn">Type</span>(<span class="num">8</span>).<span class="fn">Code</span>(<span class="num">0</span>)).
-    <span class="fn">Build</span>()</pre>
+pkt := goscapy.<span class="fn">New</span>(
+    goscapy.<span class="fn">Ethernet</span>(<span class="str">"aa:bb:cc:dd:ee:ff"</span>, <span class="str">"ff:ff:ff:ff:ff:ff"</span>),
+    goscapy.<span class="fn">IP</span>(<span class="str">"192.168.1.1"</span>, <span class="str">"8.8.8.8"</span>),
+    goscapy.<span class="fn">ICMP</span>(<span class="num">8</span>, <span class="num">0</span>),
+)
+raw, err := pkt.<span class="fn">Build</span>()</pre>
                         </div>
                     </div>
 
-                    <h3 style="margin-top: 1rem">⚡ 快捷函数</h3>
+                    <h3 style="margin-top: 1rem">⚡ 按类型读取字段</h3>
                     <div class="code-block">
                         <div class="code-header">
                             <span class="code-lang">go</span>
                             <button class="code-copy">Copy</button>
                         </div>
                         <div class="code-body">
-                            <pre><span class="cmt">// 同样的数据包，一行搞定</span>
-pkt, err := <span class="fn">goscapy.EtherIPICMP</span>(
-    <span class="str">"ff:ff:ff:ff:ff:ff"</span>,
-    <span class="str">"8.8.8.8"</span>,
-    <span class="num">8</span>, <span class="num">0</span>,
-)</pre>
+                            <pre><span class="cmt">// 解析以太网帧</span>
+decoded, err := goscapy.<span class="fn">Parse</span>(raw)
+ttl, ok := goscapy.<span class="fn">Field</span>[<span class="type">uint8</span>](decoded, <span class="str">"IP"</span>, <span class="str">"ttl"</span>)</pre>
                         </div>
                     </div>
 
-                    <h3 style="margin-top: 1rem">🔬 解析原始字节</h3>
+                    <h3 style="margin-top: 1rem">🔬 查看协议层</h3>
                     <div class="code-block">
                         <div class="code-header">
                             <span class="code-lang">go</span>
                             <button class="code-copy">Copy</button>
                         </div>
                         <div class="code-body">
-                            <pre><span class="cmt">// 将原始字节解析为结构化数据包</span>
-raw := []<span class="type">byte</span>{<span class="num">0xff</span>, <span class="num">0xff</span>, <span class="num">0xff</span>, <span class="num">0xff</span>, <span class="num">0xff</span>, <span class="num">0xff</span>, ...}
-pkt, err := packet.<span class="fn">Dissect</span>(raw, packet.DissectEthernet)
-
-<span class="cmt">// 一行摘要</span>
-fmt.<span class="fn">Println</span>(pkt.<span class="fn">Summary</span>()) <span class="cmt">// "IP 192.168.1.1 > 8.8.8.8 / ICMP echo-request"</span>
-
-<span class="cmt">// 详细分层展示</span>
-pkt.<span class="fn">Show</span>()</pre>
+                            <pre><span class="cmt">fmt.Println(decoded) // "Ethernet / IP / ICMP"</span>
+fmt.<span class="fn">Println</span>(decoded.<span class="fn">Summary</span>())
+decoded.<span class="fn">Show</span>()</pre>
                         </div>
                     </div>
                 </div>

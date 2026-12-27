@@ -20,8 +20,8 @@ import (
 	"os"
 	"time"
 
+	"github.com/smallnest/goscapy"
 	"github.com/smallnest/goscapy/pkg/layers"
-	"github.com/smallnest/goscapy/pkg/packet"
 	"github.com/smallnest/goscapy/pkg/packetlist"
 	"github.com/smallnest/goscapy/pkg/pcap"
 )
@@ -32,22 +32,20 @@ func timeAt(n int) time.Time {
 	return base.Add(time.Duration(n) * time.Second)
 }
 
-func mkPkt(src, dst string, proto uint8, sport, dport uint16) *packet.Packet {
-	eth := layers.NewEthernetWith("aa:bb:cc:dd:ee:ff", "11:22:33:44:55:66", layers.EtherTypeIPv4)
-	ip := layers.NewIP()
-	_ = ip.Set("src", src)
-	_ = ip.Set("dst", dst)
-	_ = ip.Set("proto", proto)
+func mkPkt(src, dst string, proto uint8, sport, dport uint16) *goscapy.Packet {
+	eth := goscapy.Ethernet("11:22:33:44:55:66", "aa:bb:cc:dd:ee:ff").Type(layers.EtherTypeIPv4)
 	if proto == layers.IPProtoTCP {
-		tcp := layers.NewTCP()
-		_ = tcp.Set("sport", sport)
-		_ = tcp.Set("dport", dport)
-		return packet.NewFrom(eth, ip, tcp)
+		return goscapy.New(
+			eth,
+			goscapy.IP(src, dst),
+			goscapy.TCP(sport, dport),
+		)
 	}
-	udp := layers.NewUDP()
-	_ = udp.Set("sport", sport)
-	_ = udp.Set("dport", dport)
-	return packet.NewFrom(eth, ip, udp)
+	return goscapy.New(
+		eth,
+		goscapy.IP(src, dst),
+		goscapy.UDP(sport, dport),
+	)
 }
 
 func main() {

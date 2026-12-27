@@ -1,5 +1,10 @@
-// Package goscapy provides an idiomatic Go API for building and serializing
-// network packets. It offers two complementary interfaces:
+// Package goscapy provides the complete set of protocol builders and shortcut
+// functions for building and serializing network packets. For a smaller API
+// covering common protocols, use the module root package:
+//
+//	import "github.com/smallnest/goscapy"
+//
+// This package offers two complementary interfaces:
 //
 //  1. Builder API — fluent method chaining for type-safe, explicit packet construction.
 //  2. Shortcut functions — one-liners for common protocol stacks with sensible defaults.

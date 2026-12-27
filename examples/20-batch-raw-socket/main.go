@@ -7,8 +7,8 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/smallnest/goscapy"
 	"github.com/smallnest/goscapy/pkg/layers"
-	"github.com/smallnest/goscapy/pkg/packet"
 	"github.com/smallnest/goscapy/pkg/sendrecv"
 )
 
@@ -32,8 +32,10 @@ func main() {
 	numPackets := 100
 	msgs := make([]sendrecv.BatchMsg, numPackets)
 	for i := range numPackets {
-		icmp := layers.NewICMPEcho(uint16(0x7777+i), uint16(i))
-		pkt := packet.NewFrom(icmp)
+		pkt := goscapy.New(
+			goscapy.ICMP(layers.ICMPEchoRequest, 0).
+				ID(uint16(0x7777 + i)).Seq(uint16(i)),
+		)
 		payload, err := pkt.Build()
 		if err != nil {
 			log.Fatalf("Failed to build packet %d: %v", i, err)

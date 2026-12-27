@@ -17,7 +17,8 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/smallnest/goscapy/pkg/goscapy"
+	"github.com/smallnest/goscapy"
+	builder "github.com/smallnest/goscapy/pkg/goscapy"
 	"github.com/smallnest/goscapy/pkg/layers"
 )
 
@@ -41,15 +42,10 @@ func main() {
 	fmt.Println("--- 第一部分: 基本 IPv6 包 ---")
 	fmt.Println()
 
-	ipv6Pkt := goscapy.NewEthernet().
-		DstMAC("00:aa:bb:cc:dd:ee").
-		SrcMAC("00:11:22:33:44:55").
-		Type(layers.EtherTypeIPv6). // EtherType: IPv6 (0x86DD)
-		Over(goscapy.NewIPv6().
-			SrcIP("fe80::1").          // 源 IPv6: 链路本地地址
-			DstIP("fe80::2").          // 目标 IPv6: 链路本地地址
-			NH(layers.IPv6NextHdrTCP). // Next Header: TCP (6)
-			HLim(64))                  // Hop Limit: 64
+	ipv6Pkt := goscapy.New(
+		goscapy.Ethernet("00:11:22:33:44:55", "00:aa:bb:cc:dd:ee"),
+		goscapy.IPv6("fe80::1", "fe80::2").HLim(64).NH(layers.IPv6NextHdrTCP),
+	)
 
 	ipv6Bytes, err := ipv6Pkt.Build()
 	if err != nil {
@@ -68,7 +64,7 @@ func main() {
 	fmt.Println()
 
 	// ICMPv6 是 IPv6 的 ICMP 等价物，协议号 58
-	ipv6ICMPBytes, err := goscapy.IPv6ICMPv6Echo(
+	ipv6ICMPBytes, err := builder.IPv6ICMPv6Echo(
 		"fe80::1", // 源 IPv6
 		"fe80::2", // 目标 IPv6
 		0x1234,    // ICMPv6 ID
@@ -100,23 +96,17 @@ func main() {
 	_ = hopByHop.Set("nh", layers.IPv6NextHdrTCP) // 下一个头: TCP
 	_ = hopByHop.Set("len", uint8(0))             // 长度: (0+1)*8 = 8 字节
 
-	// IPv6 基本头的 NH 指向 Hop-by-Hop 扩展头
-	extPkt := goscapy.NewEthernet().
-		DstMAC("00:aa:bb:cc:dd:ee").
-		SrcMAC("00:11:22:33:44:55").
-		Type(layers.EtherTypeIPv6).
-		Over(goscapy.NewIPv6().
-			SrcIP("2001:db8::1").
-			DstIP("2001:db8::2").
-			NH(layers.IPv6ExtHdrHopByHop). // NH 指向 Hop-by-Hop
-			HLim(64)).
-		Over(goscapy.NewTCP().
-			SrcPort(12345).
-			DstPort(80).
-			Flags(layers.TCPSyn))
+	if err := hopByHop.Set("options", make([]byte, 6)); err != nil {
+		log.Fatal(err)
+	}
 
-	// 将 Hop-by-Hop 扩展头插入到 IPv6 和 TCP 之间
-	extPkt.Packet().InsertAfter("IPv6", hopByHop)
+	// IPv6 基本头的 NH 指向 Hop-by-Hop 扩展头
+	extPkt := goscapy.New(
+		goscapy.Ethernet("00:11:22:33:44:55", "00:aa:bb:cc:dd:ee"),
+		goscapy.IPv6("2001:db8::1", "2001:db8::2").HLim(64),
+		hopByHop,
+		goscapy.TCP(12345, 80).Flags(layers.TCPSyn),
+	)
 
 	extBytes, err := extPkt.Build()
 	if err != nil {
@@ -124,6 +114,14 @@ func main() {
 	}
 
 	fmt.Printf("IPv6 + Hop-by-Hop + TCP 包: %d 字节\n", len(extBytes))
+	decoded, err := goscapy.Parse(extBytes)
+	if err != nil {
+		log.Fatal(err)
+	}
+	port, ok := goscapy.Field[uint16](decoded, "TCP", "dport")
+	if !ok || port != 80 {
+		log.Fatalf("扩展头后的 TCP 目的端口解析失败: %d", port)
+	}
 	fmt.Println()
 
 	// -----------------------------------------------------------------------

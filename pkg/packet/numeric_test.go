@@ -25,6 +25,38 @@ func allNumericFields() []fields.Field {
 	}
 }
 
+func checkTypedField[T comparable](test *testing.T, layer *Layer, name string, want T) {
+	test.Helper()
+	if got, ok := Field[T](layer, name); !ok || got != want {
+		test.Fatalf("%s: got %v, %v; want %v", name, got, ok, want)
+	}
+}
+
+func TestTypedField(t *testing.T) {
+	layer := NewLayerFactory("test", allNumericFields)()
+	checkTypedField(t, layer, "u8", uint8(7))
+	checkTypedField(t, layer, "u16le", uint16(0x2345))
+	checkTypedField(t, layer, "u24", uint32(0x123456))
+	checkTypedField(t, layer, "u32", uint32(0x89abcdef))
+	checkTypedField(t, layer, "i32", int32(-123456))
+	checkTypedField(t, layer, "u64le", uint64(0x123456789abcdef0))
+	checkTypedField[any](t, layer, "u16", uint16(0x1234))
+	type port uint16
+	if value, ok := Field[port](layer, "u16"); ok || value != 0 {
+		t.Fatalf("unexpected conversion to named type: %v, %v", value, ok)
+	}
+	if err := layer.Set("u16", port(9000)); err != nil {
+		t.Fatal(err)
+	}
+	checkTypedField(t, layer, "u16", port(9000))
+	if _, ok := Field[uint16](layer, "u16"); ok {
+		t.Fatal("numeric read ignored override")
+	}
+	layer.Fields()
+	checkTypedField(t, layer, "u16", port(9000))
+	checkTypedField(t, layer, "u32", uint32(0x89abcdef))
+}
+
 func TestNumericCompactMatchesDynamic(t *testing.T) {
 	defs := allNumericFields()
 	compact := NewLayerFactory("test", allNumericFields)()

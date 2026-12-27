@@ -239,6 +239,13 @@ func TestDissectByProto(t *testing.T) {
 	if !pkt.HasLayer("Raw") {
 		t.Error("missing Raw layer for extra bytes")
 	}
+	load, err := pkt.GetLayer("Raw").Get("load")
+	if err != nil || !bytes.Equal(load.([]byte), raw[1:]) {
+		t.Fatalf("Raw load = %v, %v; want %x", load, err, raw[1:])
+	}
+	if got, err := pkt.Build(); err != nil || !bytes.Equal(got, raw) {
+		t.Fatalf("Build = %x, %v; want %x", got, err, raw)
+	}
 }
 
 func TestDissectByProtoUnknownProtocol(t *testing.T) {

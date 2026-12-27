@@ -241,6 +241,23 @@ func SendRecvWithConfig(ctx context.Context, pkt *packet.Packet, cfg SendRecvCon
 	return sendRecvWithConfig(ctx, pkt, cfg, platformExchangeDeps())
 }
 
+// Responses sends pkt and collects matching responses until Timeout expires or
+// ctx is cancelled. It honors FirstOnly and may return partial responses with
+// an error. The receiver is closed before Responses returns.
+func (cfg SendRecvConfig) Responses(ctx context.Context, pkt *packet.Packet) ([]*packet.Packet, error) {
+	_, responses, err := SendRecvWithConfig(ctx, pkt, cfg)
+	return responses, err
+}
+
+// FirstResponse sends pkt and returns the first matching response. A timeout
+// with no matching response returns nil, nil. The receiver is closed before
+// FirstResponse returns. It does not modify cfg.
+func (cfg SendRecvConfig) FirstResponse(ctx context.Context, pkt *packet.Packet) (*packet.Packet, error) {
+	cfg.FirstOnly = true
+	responses, err := cfg.Responses(ctx, pkt)
+	return firstResponse(responses), err
+}
+
 func sendRecvWithConfig(ctx context.Context, pkt *packet.Packet, cfg SendRecvConfig, deps exchangeDeps) (*packet.Packet, []*packet.Packet, error) {
 	if ctx == nil {
 		return nil, nil, errors.New("sendrecv: nil context")
@@ -286,106 +303,69 @@ func sendRecvWithConfig(ctx context.Context, pkt *packet.Packet, cfg SendRecvCon
 // missing fast responses (e.g. on loopback).
 // Returns the sent packet and all received response packets.
 func SendRecv(pkt *packet.Packet, iface string, timeout time.Duration) (*packet.Packet, []*packet.Packet, error) {
-	_, responses, err := SendRecvWithConfig(context.Background(), pkt, SendRecvConfig{
-		Interface: iface,
-		Timeout:   timeout,
-	})
-	return pkt, responses, err
+	return SendRecvFiltered(pkt, iface, timeout, nil)
 }
 
 // SendRecv1 sends a packet at L3 and returns the first response, or nil
 // if no response is received within the timeout.
 func SendRecv1(pkt *packet.Packet, iface string, timeout time.Duration) (*packet.Packet, *packet.Packet, error) {
-	_, responses, err := SendRecvWithConfig(context.Background(), pkt, SendRecvConfig{
-		Interface: iface,
-		Timeout:   timeout,
-		FirstOnly: true,
-	})
-	return pkt, firstResponse(responses), err
+	return SendRecvFiltered1(pkt, iface, timeout, nil)
 }
 
 // SendRecvFiltered is like SendRecv but applies a BPF filter to the receiver,
 // so only packets matching the filter are captured.
 func SendRecvFiltered(pkt *packet.Packet, iface string, timeout time.Duration, instructions []BPFInstruction) (*packet.Packet, []*packet.Packet, error) {
-	_, responses, err := SendRecvWithConfig(context.Background(), pkt, SendRecvConfig{
-		Interface: iface,
-		Timeout:   timeout,
-		Filter:    instructions,
-	})
+	cfg := SendRecvConfig{Interface: iface, Timeout: timeout, Filter: instructions}
+	responses, err := cfg.Responses(context.Background(), pkt)
 	return pkt, responses, err
 }
 
 // SendRecvFiltered1 is like SendRecv1 but applies a BPF filter.
 func SendRecvFiltered1(pkt *packet.Packet, iface string, timeout time.Duration, instructions []BPFInstruction) (*packet.Packet, *packet.Packet, error) {
-	_, responses, err := SendRecvWithConfig(context.Background(), pkt, SendRecvConfig{
-		Interface: iface,
-		Timeout:   timeout,
-		Filter:    instructions,
-		FirstOnly: true,
-	})
-	return pkt, firstResponse(responses), err
+	cfg := SendRecvConfig{Interface: iface, Timeout: timeout, Filter: instructions}
+	response, err := cfg.FirstResponse(context.Background(), pkt)
+	return pkt, response, err
+}
+
+func srConfig(pkt *packet.Packet, iface string, timeout time.Duration, match MatchFunc, l2 bool) SendRecvConfig {
+	if match == nil && pkt != nil {
+		match = DefaultMatch(pkt)
+	}
+	return SendRecvConfig{Interface: iface, Timeout: timeout, Match: match, L2: l2}
 }
 
 // Sr sends a packet at L3 and collects matching response packets.
 // It uses the provided MatchFunc (or DefaultMatch if nil) to match responses
 // against the sent packet, mimicking Scapy's sr() function.
 func Sr(pkt *packet.Packet, iface string, timeout time.Duration, match MatchFunc) (*packet.Packet, []*packet.Packet, error) {
-	if match == nil && pkt != nil {
-		match = DefaultMatch(pkt)
-	}
-	_, responses, err := SendRecvWithConfig(context.Background(), pkt, SendRecvConfig{
-		Interface: iface,
-		Timeout:   timeout,
-		Match:     match,
-	})
+	cfg := srConfig(pkt, iface, timeout, match, false)
+	responses, err := cfg.Responses(context.Background(), pkt)
 	return pkt, responses, err
 }
 
 // Sr1 sends a packet at L3 and returns the first matching response.
 // It mimics Scapy's sr1() function. If match is nil, DefaultMatch is used.
 func Sr1(pkt *packet.Packet, iface string, timeout time.Duration, match MatchFunc) (*packet.Packet, *packet.Packet, error) {
-	if match == nil && pkt != nil {
-		match = DefaultMatch(pkt)
-	}
-	_, responses, err := SendRecvWithConfig(context.Background(), pkt, SendRecvConfig{
-		Interface: iface,
-		Timeout:   timeout,
-		Match:     match,
-		FirstOnly: true,
-	})
-	return pkt, firstResponse(responses), err
+	cfg := srConfig(pkt, iface, timeout, match, false)
+	response, err := cfg.FirstResponse(context.Background(), pkt)
+	return pkt, response, err
 }
 
 // Srp sends a packet at L2 and collects matching response packets.
 // It uses the provided MatchFunc (or DefaultMatch if nil) to match responses
 // against the sent packet, mimicking Scapy's srp() function.
 func Srp(pkt *packet.Packet, iface string, timeout time.Duration, match MatchFunc) (*packet.Packet, []*packet.Packet, error) {
-	if match == nil && pkt != nil {
-		match = DefaultMatch(pkt)
-	}
-	_, responses, err := SendRecvWithConfig(context.Background(), pkt, SendRecvConfig{
-		Interface: iface,
-		Timeout:   timeout,
-		Match:     match,
-		L2:        true,
-	})
+	cfg := srConfig(pkt, iface, timeout, match, true)
+	responses, err := cfg.Responses(context.Background(), pkt)
 	return pkt, responses, err
 }
 
 // Srp1 sends a packet at L2 and returns the first matching response.
 // It mimics Scapy's srp1() function. If match is nil, DefaultMatch is used.
 func Srp1(pkt *packet.Packet, iface string, timeout time.Duration, match MatchFunc) (*packet.Packet, *packet.Packet, error) {
-	if match == nil && pkt != nil {
-		match = DefaultMatch(pkt)
-	}
-	_, responses, err := SendRecvWithConfig(context.Background(), pkt, SendRecvConfig{
-		Interface: iface,
-		Timeout:   timeout,
-		Match:     match,
-		L2:        true,
-		FirstOnly: true,
-	})
-	return pkt, firstResponse(responses), err
+	cfg := srConfig(pkt, iface, timeout, match, true)
+	response, err := cfg.FirstResponse(context.Background(), pkt)
+	return pkt, response, err
 }
 
 func firstResponse(responses []*packet.Packet) *packet.Packet {

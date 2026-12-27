@@ -23,7 +23,7 @@ import (
 	"net"
 	"os"
 
-	"github.com/smallnest/goscapy/pkg/goscapy"
+	"github.com/smallnest/goscapy"
 	"github.com/smallnest/goscapy/pkg/layers"
 	"github.com/smallnest/goscapy/pkg/sendrecv"
 )
@@ -56,21 +56,11 @@ func main() {
 
 	// 构建一个 ICMP Echo Request 包
 	// 注意: 即使包含 Ethernet 层，Send() 也会跳过它
-	l3Pkt := goscapy.NewEthernet().
-		DstMAC("ff:ff:ff:ff:ff:ff").
-		SrcMAC("00:11:22:33:44:55").
-		Over(goscapy.NewIP().
-			SrcIP("192.168.1.100").
-			DstIP("127.0.0.1"). // 发送到回环地址
-			TTL(64).
-			Proto(layers.IPProtoICMP)).
-		Over(goscapy.NewICMP().
-			Type(layers.ICMPEchoRequest).
-			Code(0).
-			ID(0x1234).
-			Seq(1))
-
-	pkt := l3Pkt.Packet()
+	pkt := goscapy.New(
+		goscapy.Ethernet("00:11:22:33:44:55", "ff:ff:ff:ff:ff:ff"),
+		goscapy.IP("192.168.1.100", "127.0.0.1").TTL(64), // 发送到回环地址
+		goscapy.ICMP(layers.ICMPEchoRequest, 0).ID(0x1234).Seq(1),
+	)
 
 	fmt.Println("发送 ICMP Echo Request (L3)...")
 	err := sendrecv.Send(pkt, iface)
@@ -92,20 +82,11 @@ func main() {
 	fmt.Println()
 
 	// 构建一个 Ethernet + IP + TCP SYN 包
-	l2Pkt := goscapy.NewEthernet().
-		DstMAC("ff:ff:ff:ff:ff:ff").
-		SrcMAC("00:11:22:33:44:55").
-		Over(goscapy.NewIP().
-			SrcIP("192.168.1.100").
-			DstIP("127.0.0.1").
-			TTL(64).
-			Proto(layers.IPProtoTCP)).
-		Over(goscapy.NewTCP().
-			SrcPort(12345).
-			DstPort(80).
-			Flags(layers.TCPSyn))
-
-	pkt2 := l2Pkt.Packet()
+	pkt2 := goscapy.New(
+		goscapy.Ethernet("00:11:22:33:44:55", "ff:ff:ff:ff:ff:ff"),
+		goscapy.IP("192.168.1.100", "127.0.0.1").TTL(64),
+		goscapy.TCP(12345, 80).Flags(layers.TCPSyn),
+	)
 
 	fmt.Println("发送 Ethernet + IP + TCP SYN (L2)...")
 	err = sendrecv.Sendp(pkt2, iface)

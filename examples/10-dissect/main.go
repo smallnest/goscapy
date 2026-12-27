@@ -2,8 +2,8 @@
 //
 // 本示例演示如何使用 goscapy 将原始字节解析为结构化的数据包。
 // 你将学到:
-//   - 如何使用 DissectByProto() 解析原始字节
-//   - 如何访问各层字段（MAC、IP、端口等）
+//   - 如何使用 Parse() 解析原始字节
+//   - 如何使用 Field[T] 访问各层字段（MAC、IP、端口等）
 //   - 自动协议检测如何工作
 //   - 解析引擎的自动协议推断机制
 //
@@ -15,8 +15,10 @@ package main
 import (
 	"fmt"
 	"log"
+	"net"
 
-	"github.com/smallnest/goscapy/pkg/goscapy"
+	"github.com/smallnest/goscapy"
+	builder "github.com/smallnest/goscapy/pkg/goscapy"
 	"github.com/smallnest/goscapy/pkg/layers"
 	"github.com/smallnest/goscapy/pkg/packet"
 )
@@ -43,33 +45,22 @@ func main() {
 	fmt.Println()
 
 	// 先构建一个 Ethernet + IP + TCP 包
-	tcpPkt := goscapy.NewEthernet().
-		DstMAC("00:aa:bb:cc:dd:ee").
-		SrcMAC("00:11:22:33:44:55").
-		Over(goscapy.NewIP().
-			SrcIP("192.168.1.100").
-			DstIP("10.0.0.1").
-			TTL(64).
-			Proto(layers.IPProtoTCP)).
-		Over(goscapy.NewTCP().
-			SrcPort(54321).
-			DstPort(80).
-			Seq(1000).
-			Ack(0).
-			Flags(layers.TCPSyn).
-			Window(65535))
+	tcpPkt := goscapy.New(
+		goscapy.Ethernet("00:11:22:33:44:55", "00:aa:bb:cc:dd:ee"),
+		goscapy.IP("192.168.1.100", "10.0.0.1").TTL(64).Proto(layers.IPProtoTCP),
+		goscapy.TCP(54321, 80).Seq(1000).Ack(0).Flags(layers.TCPSyn).Window(65535),
+	)
 
-	pkt := tcpPkt.Packet()
-	rawBytes, err := pkt.Build()
+	rawBytes, err := tcpPkt.Build()
 	if err != nil {
 		log.Fatalf("构建包失败: %v", err)
 	}
 
 	fmt.Printf("原始字节 (%d 字节) 已生成\n", len(rawBytes))
 
-	// 现在用 DissectByProto 解析这些字节
-	// "Ethernet" 指定第一个协议层是 Ethernet
-	dissectedPkt, err := packet.DissectByProto(rawBytes, "Ethernet")
+	// 现在用 Parse 解析这些字节
+	// Parse 从 Ethernet 层开始解析
+	dissectedPkt, err := goscapy.Parse(rawBytes)
 	if err != nil {
 		log.Fatalf("解析包失败: %v", err)
 	}
@@ -88,44 +79,35 @@ func main() {
 	fmt.Println()
 
 	// 访问 Ethernet 层
-	ethLayer := dissectedPkt.GetLayer("Ethernet")
-	if ethLayer != nil {
-		dstMAC, _ := ethLayer.Get("dst")
-		srcMAC, _ := ethLayer.Get("src")
-		etherType, _ := ethLayer.Get("type")
-		fmt.Printf("  Ethernet:\n")
-		fmt.Printf("    目标 MAC: %v\n", dstMAC)
-		fmt.Printf("    源 MAC:   %v\n", srcMAC)
-		fmt.Printf("    类型:     0x%04x\n", etherType)
-	}
+	dstMAC, _ := goscapy.Field[net.HardwareAddr](dissectedPkt, "Ethernet", "dst")
+	srcMAC, _ := goscapy.Field[net.HardwareAddr](dissectedPkt, "Ethernet", "src")
+	etherType, _ := goscapy.Field[uint16](dissectedPkt, "Ethernet", "type")
+	fmt.Printf("  Ethernet:\n")
+	fmt.Printf("    目标 MAC: %v\n", dstMAC)
+	fmt.Printf("    源 MAC:   %v\n", srcMAC)
+	fmt.Printf("    类型:     0x%04x\n", etherType)
 
 	// 访问 IP 层 (IPv4)
-	ipLayer := dissectedPkt.GetLayer("IP")
-	if ipLayer != nil {
-		srcIP, _ := ipLayer.Get("src")
-		dstIP, _ := ipLayer.Get("dst")
-		ttl, _ := ipLayer.Get("ttl")
-		proto, _ := ipLayer.Get("proto")
-		fmt.Printf("  IP (IPv4):\n")
-		fmt.Printf("    源 IP:  %v\n", srcIP)
-		fmt.Printf("    目标 IP: %v\n", dstIP)
-		fmt.Printf("    TTL:    %v\n", ttl)
-		fmt.Printf("    协议:   %v\n", proto)
-	}
+	srcIP, _ := goscapy.Field[net.IP](dissectedPkt, "IP", "src")
+	dstIP, _ := goscapy.Field[net.IP](dissectedPkt, "IP", "dst")
+	ttl, _ := goscapy.Field[uint8](dissectedPkt, "IP", "ttl")
+	proto, _ := goscapy.Field[uint8](dissectedPkt, "IP", "proto")
+	fmt.Printf("  IP (IPv4):\n")
+	fmt.Printf("    源 IP:  %v\n", srcIP)
+	fmt.Printf("    目标 IP: %v\n", dstIP)
+	fmt.Printf("    TTL:    %v\n", ttl)
+	fmt.Printf("    协议:   %v\n", proto)
 
 	// 访问 TCP 层
-	tcpLayer := dissectedPkt.GetLayer("TCP")
-	if tcpLayer != nil {
-		srcPort, _ := tcpLayer.Get("sport")
-		dstPort, _ := tcpLayer.Get("dport")
-		flags, _ := tcpLayer.Get("flags")
-		seq, _ := tcpLayer.Get("seq")
-		fmt.Printf("  TCP:\n")
-		fmt.Printf("    源端口:  %v\n", srcPort)
-		fmt.Printf("    目标端口: %v\n", dstPort)
-		fmt.Printf("    标志:    0x%02x\n", flags)
-		fmt.Printf("    序列号:  %v\n", seq)
-	}
+	srcPort, _ := goscapy.Field[uint16](dissectedPkt, "TCP", "sport")
+	dstPort, _ := goscapy.Field[uint16](dissectedPkt, "TCP", "dport")
+	flags, _ := goscapy.Field[uint8](dissectedPkt, "TCP", "flags")
+	seq, _ := goscapy.Field[uint32](dissectedPkt, "TCP", "seq")
+	fmt.Printf("  TCP:\n")
+	fmt.Printf("    源端口:  %v\n", srcPort)
+	fmt.Printf("    目标端口: %v\n", dstPort)
+	fmt.Printf("    标志:    0x%02x\n", flags)
+	fmt.Printf("    序列号:  %v\n", seq)
 
 	// -----------------------------------------------------------------------
 	// 第三部分: 解析 ICMP 包
@@ -134,7 +116,7 @@ func main() {
 	fmt.Println("--- 第三部分: 解析 ICMP Echo Request ---")
 	fmt.Println()
 
-	icmpBytes, err := goscapy.EtherIPICMP(
+	icmpBytes, err := builder.EtherIPICMP(
 		"00:aa:bb:cc:dd:ee",
 		"8.8.8.8",
 		8, 0,
@@ -143,7 +125,7 @@ func main() {
 		log.Fatalf("构建 ICMP 包失败: %v", err)
 	}
 
-	icmpPkt, err := packet.DissectByProto(icmpBytes, "Ethernet")
+	icmpPkt, err := goscapy.Parse(icmpBytes)
 	if err != nil {
 		log.Fatalf("解析 ICMP 包失败: %v", err)
 	}
@@ -153,14 +135,11 @@ func main() {
 		fmt.Printf("  Layer %d: %s\n", i, layer.Proto())
 	}
 
-	icmpLayer := icmpPkt.GetLayer("ICMP")
-	if icmpLayer != nil {
-		icmpType, _ := icmpLayer.Get("type")
-		icmpCode, _ := icmpLayer.Get("code")
-		fmt.Printf("  ICMP:\n")
-		fmt.Printf("    类型: %v (8=Echo Request)\n", icmpType)
-		fmt.Printf("    代码: %v\n", icmpCode)
-	}
+	icmpType, _ := goscapy.Field[uint8](icmpPkt, "ICMP", "type")
+	icmpCode, _ := goscapy.Field[uint8](icmpPkt, "ICMP", "code")
+	fmt.Printf("  ICMP:\n")
+	fmt.Printf("    类型: %v (8=Echo Request)\n", icmpType)
+	fmt.Printf("    代码: %v\n", icmpCode)
 
 	// -----------------------------------------------------------------------
 	// 第四部分: 解析 VXLAN 隧道包 — 外层 vs 内层 UDP
@@ -174,20 +153,14 @@ func main() {
 	//   内层: [Ethernet → IP → UDP → Payload]
 	//
 	// 解析后层栈:
-	//   [Ethernet, IP, UDP, VXLAN, Ethernet, IP, UDP, Raw]
+	//   [Ethernet, IP, UDP, VXLAN, Ethernet, IP, UDP]
 
 	// 先构建内层包 (Ethernet + IP + UDP)，并序列化为字节
-	innerPkt := goscapy.NewEthernet().
-		DstMAC("00:aa:bb:cc:dd:ee").
-		SrcMAC("00:11:22:33:44:55").
-		Over(goscapy.NewIP().
-			SrcIP("10.0.0.3").
-			DstIP("10.0.0.4").
-			Proto(layers.IPProtoUDP)).
-		Over(goscapy.NewUDP().
-			SrcPort(12345).
-			DstPort(80)).
-		Packet()
+	innerPkt := goscapy.New(
+		goscapy.Ethernet("00:11:22:33:44:55", "00:aa:bb:cc:dd:ee"),
+		goscapy.IP("10.0.0.3", "10.0.0.4").Proto(layers.IPProtoUDP),
+		goscapy.UDP(12345, 80),
+	)
 
 	innerBytes, err := innerPkt.Build()
 	if err != nil {
@@ -195,7 +168,7 @@ func main() {
 	}
 
 	// 将内层包封装在 VXLAN 隧道中
-	vxlanWireBytes, err := goscapy.EtherIPUDPVXLAN(
+	vxlanWireBytes, err := builder.EtherIPUDPVXLAN(
 		"00:11:22:33:44:55", // 外层源 MAC
 		"00:aa:bb:cc:dd:ee", // 外层目标 MAC
 		"10.0.0.1",          // 外层源 IP
@@ -208,7 +181,7 @@ func main() {
 	}
 
 	// 解析 VXLAN 包
-	vxlanPkt, err := packet.DissectByProto(vxlanWireBytes, "Ethernet")
+	vxlanPkt, err := goscapy.Parse(vxlanWireBytes)
 	if err != nil {
 		log.Fatalf("解析 VXLAN 包失败: %v", err)
 	}
@@ -224,18 +197,22 @@ func main() {
 	fmt.Println()
 
 	// 方法一: 使用 GetLayers 获取所有同名层
+	// Field[T] 只读取第一个匹配层，因此多同名层仍通过层对象访问
 	udpLayers := vxlanPkt.GetLayers("UDP")
 	fmt.Printf("  UDP 层总数: %d\n", len(udpLayers))
 
+	if len(udpLayers) != 2 {
+		log.Fatalf("期望 VXLAN 内外各一层 UDP，实际有 %d 层", len(udpLayers))
+	}
 	outerUDP := udpLayers[0]
 	innerUDP := udpLayers[1]
 
-	outerSport, _ := outerUDP.Get("sport")
-	outerDport, _ := outerUDP.Get("dport")
+	outerSport, _ := packet.Field[uint16](outerUDP, "sport")
+	outerDport, _ := packet.Field[uint16](outerUDP, "dport")
 	fmt.Printf("  外层 UDP: sport=%v, dport=%v (VXLAN 封装)\n", outerSport, outerDport)
 
-	innerSport, _ := innerUDP.Get("sport")
-	innerDport, _ := innerUDP.Get("dport")
+	innerSport, _ := packet.Field[uint16](innerUDP, "sport")
+	innerDport, _ := packet.Field[uint16](innerUDP, "dport")
 	fmt.Printf("  内层 UDP: sport=%v, dport=%v (隧道内实际业务)\n", innerSport, innerDport)
 
 	// 同样可以得到外层和内层 IP
@@ -256,9 +233,7 @@ func main() {
 	fmt.Println("    GetNthLayer(\"UDP\", 0) → 外层 UDP")
 	fmt.Println("    GetNthLayer(\"UDP\", 1) → 内层 UDP")
 
-	vniLayer := vxlanPkt.GetLayer("VXLAN")
-	if vniLayer != nil {
-		vni, _ := vniLayer.Get("vni")
+	if vni, ok := goscapy.Field[uint32](vxlanPkt, "VXLAN", "vni"); ok {
 		fmt.Printf("\n  VNI (VXLAN 网络标识符): %v\n", vni)
 	}
 
@@ -281,14 +256,14 @@ func main() {
 	fmt.Println()
 	fmt.Println("--- 解析 API 参考 ---")
 	fmt.Println()
-	fmt.Println("  packet.DissectByProto(raw, \"Ethernet\")  - 从 Ethernet 开始解析")
-	fmt.Println("  packet.DissectByProto(raw, \"IP\")        - 从 IP (IPv4) 开始解析 (无 Ethernet)")
-	fmt.Println("  packet.DissectByProto(raw, \"IPv6\")      - 从 IPv6 开始解析")
+	fmt.Println("  goscapy.Parse(raw)             - 从 Ethernet 开始解析")
+	fmt.Println("  goscapy.ParseAs(raw, \"IP\")     - 从 IP (IPv4) 开始解析 (无 Ethernet)")
+	fmt.Println("  goscapy.ParseAs(raw, \"IPv6\")   - 从 IPv6 开始解析")
 	fmt.Println()
 	fmt.Println("  pkt.GetLayer(\"TCP\")   - 获取指定协议层")
 	fmt.Println("  pkt.HasLayer(\"UDP\")   - 检查协议层是否存在")
 	fmt.Println("  pkt.Layers()           - 获取所有层")
-	fmt.Println("  layer.Get(\"sport\")     - 获取层的字段值")
+	fmt.Println("  goscapy.Field[uint16](pkt, \"TCP\", \"sport\") - 获取类型化字段值")
 	fmt.Println()
 	fmt.Println("下一步: 运行 11-send 示例，学习如何发送数据包")
 }

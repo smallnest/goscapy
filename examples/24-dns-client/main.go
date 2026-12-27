@@ -24,10 +24,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/smallnest/goscapy/pkg/goscapy"
-	"github.com/smallnest/goscapy/pkg/layers"
+	"github.com/smallnest/goscapy"
+	builder "github.com/smallnest/goscapy/pkg/goscapy"
 	"github.com/smallnest/goscapy/pkg/layers/dns"
-	"github.com/smallnest/goscapy/pkg/packet"
 )
 
 var typeNames = map[string]uint16{
@@ -98,7 +97,7 @@ func main() {
 	}
 
 	// 用 goscapy 解析 DNS 响应
-	reply, err := packet.DissectByProto(rawResp, "DNS")
+	reply, err := goscapy.ParseAs(rawResp, "DNS")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "解析 DNS 响应失败: %v\n", err)
 		os.Exit(1)
@@ -128,21 +127,13 @@ func main() {
 	}
 }
 
-func buildDNSQuery(questions []dns.DNSQuestion) *packet.Packet {
-	return goscapy.NewEthernet().
-		Over(goscapy.NewIP().
-			SrcIP("0.0.0.0").
-			DstIP("0.0.0.0").
-			TTL(64).
-			Proto(layers.IPProtoUDP)).
-		Over(goscapy.NewUDP().
-			SrcPort(54321).
-			DstPort(53)).
-		Over(goscapy.NewDNS().
-			ID(0x1234).
-			Flags(0x0100).
-			Questions(questions)).
-		Packet()
+func buildDNSQuery(questions []dns.DNSQuestion) *goscapy.Packet {
+	return goscapy.New(
+		goscapy.Ethernet("00:00:00:00:00:00", "00:00:00:00:00:00"),
+		goscapy.IP("0.0.0.0", "0.0.0.0").TTL(64),
+		goscapy.UDP(54321, 53),
+		builder.NewDNS().ID(0x1234).Flags(0x0100).Questions(questions),
+	)
 }
 
 func sendDNSQuery(server string, query []byte, timeout time.Duration) ([]byte, error) {

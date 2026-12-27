@@ -3,7 +3,8 @@
 // 本示例演示如何使用 goscapy 实现真实的 Ping 工具。
 // 你将学到:
 //   - ICMP Echo Request/Reply 的发送与接收
-//   - sendrecv.Sr1() + DefaultMatch 的自动回包匹配
+//   - 用 goscapy.New 组合 IP + ICMP 报文
+//   - sendrecv.SendRecvConfig.FirstResponse() + DefaultMatch 的自动回包匹配
 //   - RTT (往返时间) 的精确测量
 //   - 域名解析到 IP 地址
 //   - 丢包率和延迟统计
@@ -18,7 +19,7 @@
 package main
 
 import (
-	"errors"
+	"context"
 	"flag"
 	"fmt"
 	"math"
@@ -31,8 +32,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/smallnest/goscapy/pkg/layers"
-	"github.com/smallnest/goscapy/pkg/packet"
+	"github.com/smallnest/goscapy"
 	"github.com/smallnest/goscapy/pkg/sendrecv"
 )
 
@@ -110,36 +110,34 @@ loop:
 
 		start := time.Now()
 
-		// 用 goscapy 构建 IP + ICMP Echo Request 报文。
-		ipLayer := layers.NewIP()
-		_ = ipLayer.Set("src", srcIP)
-		_ = ipLayer.Set("dst", dstIP)
-		_ = ipLayer.Set("ttl", uint8(64))
-		icmpLayer := layers.NewICMPEcho(pid, uint16(seq))
-		pkt := ipLayer.Over(icmpLayer)
+		// 用 goscapy.New 按从外到内组合 IP + ICMP Echo Request 报文。
+		pkt := goscapy.New(
+			goscapy.IP(srcIP.String(), dstIP.String()).TTL(64),
+			goscapy.ICMP(8, 0).ID(pid).Seq(uint16(seq)),
+		)
 
-		// Sr1: 发送并等待第一个匹配的回包。
-		// match=nil 表示使用 DefaultMatch 自动匹配:
+		// 发送并等待第一个匹配的回包。
+		// DefaultMatch 自动匹配:
 		//   received.IP.src == sent.IP.dst &&
 		//   received.ICMP.type == EchoReply &&
 		//   received.ICMP.id == sent.ICMP.id
-		_, resp, recvErr := sendrecv.Sr1(pkt, nic, recvTimeout, nil)
+		reply, recvErr := sendrecv.SendRecvConfig{
+			Interface: nic,
+			Timeout:   recvTimeout,
+			Match:     sendrecv.DefaultMatch(pkt),
+		}.FirstResponse(context.Background(), pkt)
 
 		sent++
 
 		if recvErr != nil {
-			if errors.Is(recvErr, sendrecv.ErrTimeout) {
-				fmt.Printf("请求超时 (seq=%d)\n", seq)
-			} else {
-				fmt.Printf("发送失败 (seq=%d): %v\n", seq, recvErr)
-			}
-		} else if resp == nil {
+			fmt.Printf("请求失败 (seq=%d): %v\n", seq, recvErr)
+		} else if reply == nil {
 			fmt.Printf("请求超时 (seq=%d)\n", seq)
 		} else {
 			rtt := time.Since(start).Seconds() * 1000
 
-			ttl := getTTL(resp)
-			icmpType, icmpCode := getICMPInfo(resp)
+			ttl := getTTL(reply)
+			icmpType, icmpCode := getICMPInfo(reply)
 
 			switch icmpType {
 			case 0: // Echo Reply
@@ -261,29 +259,18 @@ func getLocalIP(ifaceName string) net.IP {
 	return nil
 }
 
-func getTTL(pkt *packet.Packet) uint8 {
-	if ipLayer := pkt.GetLayer("IP"); ipLayer != nil {
-		if ttl, err := ipLayer.Get("ttl"); err == nil && ttl != nil {
-			return ttl.(uint8)
-		}
-	}
-	return 0
+func getTTL(pkt *goscapy.Packet) uint8 {
+	ttl, _ := goscapy.Field[uint8](pkt, "IP", "ttl")
+	return ttl
 }
 
-func getICMPInfo(pkt *packet.Packet) (uint8, uint8) {
-	if icmpLayer := pkt.GetLayer("ICMP"); icmpLayer != nil {
-		t, _ := icmpLayer.Get("type")
-		c, _ := icmpLayer.Get("code")
-		var typ, cod uint8
-		if t != nil {
-			typ = t.(uint8)
-		}
-		if c != nil {
-			cod = c.(uint8)
-		}
-		return typ, cod
+func getICMPInfo(pkt *goscapy.Packet) (uint8, uint8) {
+	typ, ok := goscapy.Field[uint8](pkt, "ICMP", "type")
+	if !ok {
+		return 255, 255
 	}
-	return 255, 255
+	code, _ := goscapy.Field[uint8](pkt, "ICMP", "code")
+	return typ, code
 }
 
 func average(vals []float64) float64 {

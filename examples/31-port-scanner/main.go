@@ -14,6 +14,7 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"flag"
 	"fmt"
 	"math/rand"
@@ -25,9 +26,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/smallnest/goscapy/pkg/goscapy"
+	"github.com/smallnest/goscapy"
 	"github.com/smallnest/goscapy/pkg/layers"
-	"github.com/smallnest/goscapy/pkg/packet"
 	"github.com/smallnest/goscapy/pkg/sendrecv"
 )
 
@@ -145,63 +145,33 @@ type scanResult struct {
 
 func scanPort(iface, srcIP, targetIP string, port int) scanResult {
 	srcPort := uint16(30000 + rand.Intn(20000))
-	pkt := goscapy.NewIP().
-		SrcIP(srcIP).
-		DstIP(targetIP).
-		TTL(64).
-		Proto(layers.IPProtoTCP).
-		Over(goscapy.NewTCP().
-			SrcPort(srcPort).
-			DstPort(uint16(port)).
+	pkt := goscapy.New(
+		goscapy.IP(srcIP, targetIP).TTL(64),
+		goscapy.TCP(srcPort, uint16(port)).
 			Seq(1000).
 			Flags(layers.TCPSyn).
-			Window(65535)).
-		Packet()
+			Window(65535),
+	)
 
 	service := wellKnownPorts[port]
 	if service == "" {
 		service = "unknown"
 	}
 
-	matchFunc := func(sent, received *packet.Packet) bool {
-		ipLayer := received.GetLayer("IP")
-		if ipLayer == nil {
-			return false
-		}
-		srcVal, _ := ipLayer.Get("src")
-		srcIPNet, ok := srcVal.(net.IP)
-		if !ok || !srcIPNet.Equal(net.ParseIP(targetIP)) {
-			return false
-		}
-
-		tcpLayer := received.GetLayer("TCP")
-		if tcpLayer == nil {
-			return false
-		}
-		sportVal, _ := tcpLayer.Get("sport")
-		dportVal, _ := tcpLayer.Get("dport")
-		sport, _ := sportVal.(uint16)
-		dport, _ := dportVal.(uint16)
-
-		return sport == uint16(port) && dport == srcPort
-	}
-
-	_, received, err := sendrecv.Sr1(pkt, iface, 1*time.Second, matchFunc)
+	received, err := sendrecv.SendRecvConfig{
+		Interface: iface,
+		Timeout:   time.Second,
+		Match:     sendrecv.DefaultMatch(pkt),
+	}.FirstResponse(context.Background(), pkt)
 	if err != nil || received == nil {
 		return scanResult{port, "FILTERED", service}
 	}
 
-	tcpLayer := received.GetLayer("TCP")
-	if tcpLayer == nil {
+	flags, ok := goscapy.Field[uint8](received, "TCP", "flags")
+	if !ok {
 		return scanResult{port, "UNKNOWN", service}
 	}
 
-	flagsVal, _ := tcpLayer.Get("flags")
-	if flagsVal == nil {
-		return scanResult{port, "UNKNOWN", service}
-	}
-
-	flags := flagsVal.(uint8)
 	if flags&layers.TCPSyn != 0 && flags&layers.TCPAck != 0 {
 		return scanResult{port, "OPEN", service}
 	} else if flags&layers.TCPRst != 0 {

@@ -1,18 +1,24 @@
 package packet
 
 import (
-	"sync/atomic"
-
 	"github.com/smallnest/goscapy/pkg/fields"
+)
+
+const (
+	compactNums = 8
+	compactObjs = 2
 )
 
 // NewLayerFactory prepares a constructor for layers with a stable field layout.
 // define must return fresh, equivalent definitions on every call. Field methods
 // must be safe for concurrent use and defaults must be immutable. Conditional
-// fields and duplicate names automatically use NewLayer's dynamic storage.
+// fields, duplicate names, and layouts too large for inline storage
+// automatically use NewLayer's dynamic storage.
 func NewLayerFactory(proto string, define func() []fields.Field) LayerFactory {
 	defs := define()
 	layout := &layout{
+		proto:  proto,
+		defs:   defs,
 		define: define,
 		index:  make(map[string]int, len(defs)),
 		numIdx: make([]int, len(defs)),
@@ -52,167 +58,77 @@ func NewLayerFactory(proto string, define func() []fields.Field) LayerFactory {
 		layout.objIdx[i] = len(defaultObjs)
 		defaultObjs = append(defaultObjs, f.DefaultVal())
 	}
+	if len(defaultNums) > compactNums || len(defaultObjs) > compactObjs {
+		return func() *Layer { return NewLayer(proto, define()) }
+	}
+	layout.defaultNums = defaultNums
+	layout.defaultObjs = defaultObjs
 	return func() *Layer {
-		c := newCompactLayer(layout, defaultNums, defaultObjs)
-		c.Layer = Layer{proto: proto, fields: defs, compact: c}
-		return &c.Layer
+		layer := new(Layer)
+		layer.initCompact(layout)
+		return layer
 	}
 }
 
-func newCompactLayer(layout *layout, defaultNums []uint64, defaultObjs []any) *compactLayer {
-	nc, oc := len(defaultNums), len(defaultObjs)
-	var c *compactLayer
-	switch {
-	case nc == 0 && oc <= 1:
-		h := new(struct {
-			compactLayer
-			objs [1]any
-		})
-		c = &h.compactLayer
-		c.objs = h.objs[:oc]
-	case nc <= 1 && oc <= 2:
-		h := new(struct {
-			compactLayer
-			nums [1]uint64
-			objs [2]any
-		})
-		c = &h.compactLayer
-		c.nums = h.nums[:nc]
-		c.objs = h.objs[:oc]
-	case nc <= 4 && oc == 0:
-		h := new(struct {
-			compactLayer
-			nums [4]uint64
-		})
-		c = &h.compactLayer
-		c.nums = h.nums[:nc]
-	case nc <= 4 && oc <= 2:
-		h := new(struct {
-			compactLayer
-			nums [4]uint64
-			objs [2]any
-		})
-		c = &h.compactLayer
-		c.nums = h.nums[:nc]
-		c.objs = h.objs[:oc]
-	case nc <= 5 && oc == 0:
-		h := new(struct {
-			compactLayer
-			nums [5]uint64
-		})
-		c = &h.compactLayer
-		c.nums = h.nums[:nc]
-	case nc <= 8 && oc == 0:
-		h := new(struct {
-			compactLayer
-			nums [8]uint64
-		})
-		c = &h.compactLayer
-		c.nums = h.nums[:nc]
-	case nc <= 8 && oc <= 2:
-		h := new(struct {
-			compactLayer
-			nums [8]uint64
-			objs [2]any
-		})
-		c = &h.compactLayer
-		c.nums = h.nums[:nc]
-		c.objs = h.objs[:oc]
-	case nc <= 10 && oc == 0:
-		h := new(struct {
-			compactLayer
-			nums [10]uint64
-		})
-		c = &h.compactLayer
-		c.nums = h.nums[:nc]
-	case nc <= 10 && oc <= 1:
-		h := new(struct {
-			compactLayer
-			nums [10]uint64
-			objs [1]any
-		})
-		c = &h.compactLayer
-		c.nums = h.nums[:nc]
-		c.objs = h.objs[:oc]
-	case nc <= 10 && oc <= 2:
-		h := new(struct {
-			compactLayer
-			nums [10]uint64
-			objs [2]any
-		})
-		c = &h.compactLayer
-		c.nums = h.nums[:nc]
-		c.objs = h.objs[:oc]
-	default:
-		c = &compactLayer{
-			nums: make([]uint64, nc),
-			objs: make([]any, oc),
-		}
-	}
-	c.layout = layout
-	copy(c.nums, defaultNums)
-	copy(c.objs, defaultObjs)
-	return c
+func (l *Layer) initCompact(layout *layout) {
+	l.proto = layout.proto
+	l.fields = layout.defs
+	l.layout = layout
+	copy(l.nums[:], layout.defaultNums)
+	copy(l.objs[:], layout.defaultObjs)
 }
 
 type layout struct {
+	proto        string
+	defs         []fields.Field
 	fixedSize    int
 	varFields    []int
 	addressSizes []int
 	numIdx       []int
 	objIdx       []int
 	numKinds     []numKind
+	defaultNums  []uint64
+	defaultObjs  []any
 	define       func() []fields.Field
 	index        map[string]int
-}
-
-type compactLayer struct {
-	Layer
-	*layout
-	nums    []uint64
-	objs    []any
-	private atomic.Pointer[Layer]
 }
 
 // Definitions are mutable through Fields and FindField. Publish an ordinary
 // layer on first access so edits never reach the shared layout. Concurrent
 // readers may race to publish, but all receive the same definitions.
 func (l *Layer) expose() *Layer {
-	c := l.compact
-	if c == nil {
+	if l.layout == nil {
 		return l
 	}
-	if p := c.private.Load(); p != nil {
+	if p := l.exposed.Load(); p != nil {
 		return p
 	}
-	p := &Layer{proto: l.proto, fields: c.define(), values: c.snapshot()}
-	if c.private.CompareAndSwap(nil, p) {
+	p := &Layer{proto: l.proto, fields: l.layout.define(), values: l.snapshot()}
+	if l.exposed.CompareAndSwap(nil, p) {
 		return p
 	}
-	return c.private.Load()
+	return l.exposed.Load()
 }
 
-func (c *compactLayer) snapshot() map[string]any {
-	m := make(map[string]any, len(c.index))
-	for name, i := range c.index {
-		if c.values != nil {
-			if value, ok := c.values[name]; ok {
-				m[name] = value
-				continue
-			}
-		}
-		if ni := c.numIdx[i]; ni >= 0 {
-			m[name] = numberValue(c.numKinds[ni], c.nums[ni])
+func (l *Layer) snapshot() map[string]any {
+	m := make(map[string]any, len(l.layout.index))
+	for name, i := range l.layout.index {
+		if value, ok := l.values[name]; ok {
+			m[name] = value
 			continue
 		}
-		m[name] = addressValue(c.objs[c.objIdx[i]])
+		if ni := l.layout.numIdx[i]; ni >= 0 {
+			m[name] = numberValue(l.layout.numKinds[ni], l.nums[ni])
+			continue
+		}
+		m[name] = objectValue(l.objs[l.layout.objIdx[i]])
 	}
 	return m
 }
 
 func (l *Layer) current() *Layer {
-	if l.compact != nil {
-		if p := l.compact.private.Load(); p != nil {
+	if l.layout != nil {
+		if p := l.exposed.Load(); p != nil {
 			return p
 		}
 	}
@@ -221,8 +137,8 @@ func (l *Layer) current() *Layer {
 
 func (l *Layer) lookup(name string) (any, bool) {
 	l = l.current()
-	if c := l.compact; c != nil {
-		i, ok := c.index[name]
+	if l.layout != nil {
+		i, ok := l.layout.index[name]
 		if !ok {
 			return nil, false
 		}
@@ -234,18 +150,18 @@ func (l *Layer) lookup(name string) (any, bool) {
 
 func (l *Layer) lookupUint(name string) (uint64, bool) {
 	l = l.current()
-	if c := l.compact; c != nil {
-		i, ok := c.index[name]
+	if l.layout != nil {
+		i, ok := l.layout.index[name]
 		if !ok {
 			return 0, false
 		}
-		if c.values == nil {
-			if ni := c.numIdx[i]; ni >= 0 {
-				return c.nums[ni], true
+		if l.values == nil {
+			if ni := l.layout.numIdx[i]; ni >= 0 {
+				return l.nums[ni], true
 			}
-		} else if _, overridden := c.values[name]; !overridden {
-			if ni := c.numIdx[i]; ni >= 0 {
-				return c.nums[ni], true
+		} else if _, overridden := l.values[name]; !overridden {
+			if ni := l.layout.numIdx[i]; ni >= 0 {
+				return l.nums[ni], true
 			}
 		}
 		v, ok := l.compactValueAt(i)
@@ -262,52 +178,46 @@ func (l *Layer) lookupUint(name string) (uint64, bool) {
 }
 
 func (l *Layer) compactValueAt(i int) (any, bool) {
-	c := l.compact
-	if c == nil {
+	if l.layout == nil {
 		return l.values[l.fields[i].Name()], true
 	}
-	if c.values != nil {
-		if value, ok := c.values[l.fields[i].Name()]; ok {
-			return value, true
-		}
+	if value, ok := l.values[l.fields[i].Name()]; ok {
+		return value, true
 	}
-	if ni := c.numIdx[i]; ni >= 0 {
-		return numberValue(c.numKinds[ni], c.nums[ni]), true
+	if ni := l.layout.numIdx[i]; ni >= 0 {
+		return numberValue(l.layout.numKinds[ni], l.nums[ni]), true
 	}
-	if oi := c.objIdx[i]; oi >= 0 {
-		return addressValue(c.objs[oi]), true
+	if oi := l.layout.objIdx[i]; oi >= 0 {
+		return objectValue(l.objs[oi]), true
 	}
 	return nil, false
 }
 
 func (l *Layer) setCompactField(i int, value any) {
-	c := l.compact
-	if ni := c.numIdx[i]; ni >= 0 {
-		if bits, ok := numericBits(c.numKinds[ni], value); ok {
-			c.nums[ni] = bits
-			if c.values != nil {
-				delete(c.values, l.fields[i].Name())
+	if ni := l.layout.numIdx[i]; ni >= 0 {
+		if bits, ok := numericBits(l.layout.numKinds[ni], value); ok {
+			l.nums[ni] = bits
+			if l.values != nil {
+				delete(l.values, l.fields[i].Name())
 			}
 			return
 		}
-		if c.values == nil {
-			c.values = make(map[string]any, 1)
+		if l.values == nil {
+			l.values = make(map[string]any, 1)
 		}
-		c.values[l.fields[i].Name()] = value
+		l.values[l.fields[i].Name()] = value
 		return
 	}
-	c.objs[c.objIdx[i]] = value
+	l.objs[l.layout.objIdx[i]] = value
 }
 
 // writable releases stale payload references after exposure. Only a writer
 // can clear the slots, since readers may still be finishing a compact read.
 func (l *Layer) writable() *Layer {
 	p := l.current()
-	if p != l && l.compact != nil {
-		clear(l.compact.objs)
-		l.compact.objs = nil
-		l.compact.nums = nil
-		l.compact.values = nil
+	if p != l && l.layout != nil {
+		clear(l.objs[:])
+		l.values = nil
 	}
 	return p
 }

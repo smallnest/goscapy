@@ -13,10 +13,11 @@ package main
 
 import (
 	"fmt"
+	"net"
 	"time"
 
+	"github.com/smallnest/goscapy"
 	"github.com/smallnest/goscapy/pkg/layers"
-	"github.com/smallnest/goscapy/pkg/packet"
 	"github.com/smallnest/goscapy/pkg/reassembly"
 )
 
@@ -59,10 +60,9 @@ func demoBasicReassembly() {
 	result = r.Submit(frag2)
 	if result != nil {
 		fmt.Printf("    重组成功! 层数: %d\n", result.Len())
-		ipLayer := result.GetLayer("IP")
-		if ipLayer != nil {
-			src, _ := ipLayer.Get("src")
-			dst, _ := ipLayer.Get("dst")
+		if result.HasLayer("IP") {
+			src, _ := goscapy.Field[net.IP](result, "IP", "src")
+			dst, _ := goscapy.Field[net.IP](result, "IP", "dst")
 			fmt.Printf("    IP: %v -> %v\n", src, dst)
 		}
 	}
@@ -154,21 +154,14 @@ func demoDoSProtection() {
 
 // buildFragment 创建一个 IP 分片包。
 // offset 是以 8 字节为单位的偏移量，moreFragments 设置 MF 标志位。
-func buildFragment(src, dst string, id uint16, proto uint8, offset uint16, moreFragments bool, payload []byte) *packet.Packet {
-	ip := layers.NewIP()
-	_ = ip.Set("src", src)
-	_ = ip.Set("dst", dst)
-	_ = ip.Set("id", id)
-	_ = ip.Set("proto", proto)
-
+func buildFragment(src, dst string, id uint16, proto uint8, offset uint16, moreFragments bool, payload []byte) *goscapy.Packet {
 	flags := uint16(0)
 	if moreFragments {
 		flags = 0x01 << 13 // MF flag
 	}
 	frag := flags | (offset & 0x1FFF)
-	_ = ip.Set("frag", frag)
-	_ = ip.Set("len", uint16(20+len(payload)))
-
-	raw := layers.NewRawWith(payload)
-	return packet.NewFrom(ip, raw)
+	return goscapy.New(
+		goscapy.IP(src, dst).ID(id).Proto(proto).Frag(frag),
+		goscapy.Raw(payload),
+	)
 }

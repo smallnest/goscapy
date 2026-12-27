@@ -125,6 +125,30 @@ func numberValue(kind numKind, bits uint64) any {
 	}
 }
 
+func typedNumber[T any](kind numKind, bits uint64) (T, bool) {
+	var result T
+	if _, exact := numericBits(kind, result); !exact {
+		if any(result) != nil {
+			return result, false
+		}
+		value, ok := numberValue(kind, bits).(T)
+		return value, ok
+	}
+	switch out := any(&result).(type) {
+	case *uint8:
+		*out = uint8(bits)
+	case *uint16:
+		*out = uint16(bits)
+	case *uint32:
+		*out = uint32(bits)
+	case *int32:
+		*out = int32(bits)
+	case *uint64:
+		*out = bits
+	}
+	return result, true
+}
+
 func parseNumeric(f fields.Field, kind numKind, b []byte) (uint64, int, error) {
 	size := numericWireSize(kind)
 	if len(b) < size {

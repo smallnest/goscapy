@@ -99,8 +99,9 @@
                                 <h4>✅ Auto Checksums</h4>
                             </div>
                             <p>
-                                IP, TCP, UDP, ICMP, ICMPv6, and IPv6 checksums
-                                are computed automatically during serialization.
+                                Checksums and derived fields for IP, TCP, UDP,
+                                ICMP, ICMPv6, and IPv6 are computed automatically
+                                during serialization.
                             </p>
                         </div>
                         <div class="card">
@@ -216,7 +217,7 @@ ans.<span class="fn">show</span>()</pre>
                                 <span class="compare-lang"
                                     >🦎 goscapy (this project)</span
                                 >
-                                <span class="compare-lines">~3 lines</span>
+                                <span class="compare-lines">~12 lines</span>
                             </div>
                             <div class="code-block">
                                 <div class="code-header">
@@ -225,15 +226,18 @@ ans.<span class="fn">show</span>()</pre>
                                 </div>
                                 <div class="code-body">
                                     <pre><span class="cmt">// Build + send + receive first reply</span>
-pkt := goscapy.<span class="fn">NewIP</span>().
-    <span class="fn">DstIP</span>(<span class="str">"8.8.8.8"</span>).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewICMP</span>().
-        <span class="fn">Type</span>(<span class="num">8</span>).<span class="fn">Code</span>(<span class="num">0</span>)).
-    <span class="fn">Packet</span>()
-
-_, resp, _ := sendrecv.<span class="fn">SendRecv1</span>(
-    pkt, <span class="str">"en0"</span>, <span class="num">3</span>*time.Second)
-fmt.<span class="fn">Println</span>(resp.<span class="fn">Summary</span>())</pre>
+pkt := goscapy.<span class="fn">New</span>(
+    goscapy.<span class="fn">IP</span>(<span class="str">"0.0.0.0"</span>, <span class="str">"8.8.8.8"</span>),
+    goscapy.<span class="fn">ICMP</span>(<span class="num">8</span>, <span class="num">0</span>),
+)
+reply, err := sendrecv.<span class="type">SendRecvConfig</span>{
+    Interface: <span class="str">"en0"</span>,
+    Timeout:   <span class="num">3</span> * time.Second,
+    Match:     sendrecv.<span class="fn">DefaultMatch</span>(pkt),
+}.<span class="fn">FirstResponse</span>(context.<span class="fn">Background</span>(), pkt)
+if err == <span class="kw">nil</span> &amp;&amp; reply != <span class="kw">nil</span> {
+    fmt.<span class="fn">Println</span>(reply.<span class="fn">Summary</span>())
+}</pre>
                                 </div>
                             </div>
                         </div>
@@ -289,7 +293,7 @@ fmt.<span class="fn">Println</span>(resp.<span class="fn">Summary</span>())</pre
                                 <tr>
                                     <td>Build ICMP packet</td>
                                     <td>1 line</td>
-                                    <td>1 chain</td>
+                                    <td>1 call to <code>New</code></td>
                                     <td>Manual struct + marshal</td>
                                 </tr>
                                 <tr>
@@ -301,7 +305,7 @@ fmt.<span class="fn">Println</span>(resp.<span class="fn">Summary</span>())</pre
                                 <tr>
                                     <td>Send + receive</td>
                                     <td><code>sr1()</code></td>
-                                    <td><code>SendRecv1()</code></td>
+                                    <td><code>FirstResponse()</code></td>
                                     <td>Socket + read loop</td>
                                 </tr>
                                 <tr>
@@ -356,12 +360,9 @@ fmt.<span class="fn">Println</span>(resp.<span class="fn">Summary</span>())</pre
                             <tbody>
                                 <tr>
                                     <td>
-                                        <strong
-                                            >Packet Crafting (Builder
-                                            API)</strong
-                                        >
+                                        <strong>Packet Crafting</strong>
                                     </td>
-                                    <td>Fluent Builder + Shortcut functions</td>
+                                    <td>Root helpers + complete builders</td>
                                     <td>
                                         Requires manual
                                         <code>SerializeTo()</code>
@@ -376,8 +377,8 @@ fmt.<span class="fn">Println</span>(resp.<span class="fn">Summary</span>())</pre
                                         >
                                     </td>
                                     <td>
-                                        <code>packet.Dissect()</code> auto
-                                        detection
+                                        <code>goscapy.Parse()</code> + typed
+                                        fields
                                     </td>
                                     <td>Powerful DecodingLayerParser</td>
                                     <td>Only ICMP/IPv4 message parsing</td>
@@ -695,10 +696,10 @@ fmt.<span class="fn">Println</span>(resp.<span class="fn">Summary</span>())</pre
                 <div class="section" id="quickstart">
                     <div class="section-title">
                         <div class="section-dot amber"></div>
-                        <h3>Build a Packet in One Line</h3>
+                        <h3>Build, Parse, and Inspect</h3>
                     </div>
 
-                    <h3 style="margin-top: 1rem">🔨 Builder API</h3>
+                    <h3 style="margin-top: 1rem">🔨 Compose layers</h3>
                     <div class="code-block">
                         <div class="code-header">
                             <span class="code-lang">go</span>
@@ -706,50 +707,38 @@ fmt.<span class="fn">Println</span>(resp.<span class="fn">Summary</span>())</pre
                         </div>
                         <div class="code-body">
                             <pre><span class="cmt">// Ethernet + IP + ICMP Echo Request</span>
-pkt, err := <span class="fn">goscapy.NewEthernet</span>().
-    <span class="fn">SrcMAC</span>(<span class="str">"aa:bb:cc:dd:ee:ff"</span>).
-    <span class="fn">DstMAC</span>(<span class="str">"ff:ff:ff:ff:ff:ff"</span>).
-    <span class="fn">Over</span>(<span class="fn">goscapy.NewIP</span>().
-        <span class="fn">SrcIP</span>(<span class="str">"192.168.1.1"</span>).
-        <span class="fn">DstIP</span>(<span class="str">"8.8.8.8"</span>)).
-    <span class="fn">Over</span>(<span class="fn">goscapy.NewICMP</span>().
-        <span class="fn">Type</span>(<span class="num">8</span>).<span class="fn">Code</span>(<span class="num">0</span>)).
-    <span class="fn">Build</span>()</pre>
+pkt := goscapy.<span class="fn">New</span>(
+    goscapy.<span class="fn">Ethernet</span>(<span class="str">"aa:bb:cc:dd:ee:ff"</span>, <span class="str">"ff:ff:ff:ff:ff:ff"</span>),
+    goscapy.<span class="fn">IP</span>(<span class="str">"192.168.1.1"</span>, <span class="str">"8.8.8.8"</span>),
+    goscapy.<span class="fn">ICMP</span>(<span class="num">8</span>, <span class="num">0</span>),
+)
+raw, err := pkt.<span class="fn">Build</span>()</pre>
                         </div>
                     </div>
 
-                    <h3 style="margin-top: 1rem">⚡ Shortcut</h3>
+                    <h3 style="margin-top: 1rem">⚡ Read typed fields</h3>
                     <div class="code-block">
                         <div class="code-header">
                             <span class="code-lang">go</span>
                             <button class="code-copy">Copy</button>
                         </div>
                         <div class="code-body">
-                            <pre><span class="cmt">// Same packet, in one line</span>
-pkt, err := <span class="fn">goscapy.EtherIPICMP</span>(
-    <span class="str">"ff:ff:ff:ff:ff:ff"</span>,
-    <span class="str">"8.8.8.8"</span>,
-    <span class="num">8</span>, <span class="num">0</span>,
-)</pre>
+                            <pre><span class="cmt">// Parse an Ethernet frame</span>
+decoded, err := goscapy.<span class="fn">Parse</span>(raw)
+ttl, ok := goscapy.<span class="fn">Field</span>[<span class="type">uint8</span>](decoded, <span class="str">"IP"</span>, <span class="str">"ttl"</span>)</pre>
                         </div>
                     </div>
 
-                    <h3 style="margin-top: 1rem">🔬 Dissect Raw Bytes</h3>
+                    <h3 style="margin-top: 1rem">🔬 Inspect layers</h3>
                     <div class="code-block">
                         <div class="code-header">
                             <span class="code-lang">go</span>
                             <button class="code-copy">Copy</button>
                         </div>
                         <div class="code-body">
-                            <pre><span class="cmt">// Parse raw bytes into structured packet</span>
-raw := []<span class="type">byte</span>{<span class="num">0xff</span>, <span class="num">0xff</span>, <span class="num">0xff</span>, <span class="num">0xff</span>, <span class="num">0xff</span>, <span class="num">0xff</span>, ...}
-pkt, err := packet.<span class="fn">Dissect</span>(raw, packet.DissectEthernet)
-
-<span class="cmt">// One-line summary</span>
-fmt.<span class="fn">Println</span>(pkt.<span class="fn">Summary</span>()) <span class="cmt">// "IP 192.168.1.1 > 8.8.8.8 / ICMP echo-request"</span>
-
-<span class="cmt">// Detailed layer-by-layer display</span>
-pkt.<span class="fn">Show</span>()</pre>
+                            <pre><span class="cmt">fmt.Println(decoded) // "Ethernet / IP / ICMP"</span>
+fmt.<span class="fn">Println</span>(decoded.<span class="fn">Summary</span>())
+decoded.<span class="fn">Show</span>()</pre>
                         </div>
                     </div>
                 </div>

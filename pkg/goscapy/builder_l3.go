@@ -43,6 +43,12 @@ func (b *IPBuilder) ID(id uint16) *IPBuilder {
 	return b
 }
 
+// Frag sets the IPv4 flags and fragment offset field.
+func (b *IPBuilder) Frag(f uint16) *IPBuilder {
+	_ = b.layer.SetUint("frag", uint64(f))
+	return b
+}
+
 // ICMPBuilder builds ICMP message layers.
 type ICMPBuilder struct {
 	layer *packet.Layer

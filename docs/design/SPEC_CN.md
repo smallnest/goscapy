@@ -14,7 +14,7 @@ goscapy 是一个纯 Go 语言编写的网络包构造、解析、发送、接�
 - **解析** 原始字节为结构化、带类型的包对象，支持自动协议检测
 - **发送** L2（完整以太网帧）或 L3（IP 层，OS 处理链路层）数据包，通过 raw socket
 - **接收** 来自网络接口的数据包，支持 BPF 过滤
-- **嗅探** 实时流量，支持回调和 channel 两种 API，支持 BPF 过滤器
+- **嗅探** 实时或离线流量，支持同步迭代器、回调和 channel API，以及 BPF 过滤器
 - **读写 pcap/pcapng** 文件，纯 Go 实现（无 libpcap 依赖）
 - **重组** IP 分片为完整数据包
 - **限速** 通过令牌桶算法控制发包速率
@@ -28,7 +28,7 @@ goscapy 是一个纯 Go 语言编写的网络包构造、解析、发送、接�
 
 ### 1.3 架构风格
 
-单模块 Go 库，分层内部架构：**字段类型 → 协议层定义 → 包组装/解析 → Builder/快捷函数 API → 平台相关 I/O**。公开 API 分为 8 个包：`goscapy`（Builder/快捷函数）、`packet`（核心类型）、`layers`（协议定义）、`fields`（字段类型系统）、`sendrecv`（raw socket I/O）、`sniff`（抓包）、`pcap`（文件 I/O）和 `reassembly`（IP 分片重组）。
+单模块 Go 库，分层内部架构：**字段类型 → 协议层定义 → 包组装/解析 → Builder/快捷函数 API → 平台相关 I/O**。公开 API 从模块根包 `goscapy`（常用构造器、解析、类型化字段）开始，完整构建器和快捷函数位于 `pkg/goscapy`，其余能力分布在 `packet`、`layers`、`fields`、`sendrecv`、`sniff`、`pcap` 和 `reassembly`。
 
 ---
 
@@ -51,6 +51,9 @@ goscapy 是一个纯 Go 语言编写的网络包构造、解析、发送、接�
 
 ```
 goscapy/
+├── goscapy.go             # 根包 API：New、Parse、ParseAs、Field 和常用协议层辅助函数
+├── doc.go                 # 根包文档
+├── benchmark_test.go      # 根包基准测试
 ├── pkg/
 │   ├── fields/            # 字段类型系统 — 序列化/反序列化原语
 │   │   ├── field.go       #   Field 接口、Desc 元数据
@@ -89,12 +92,12 @@ goscapy/
 │   │   ├── ospf/          #   OSPFv2 头部
 │   │   ├── bgp/           #   BGP 通用头部
 │   │   └── quic/          #   QUIC Long Header
-│   ├── goscapy/           # 顶层公开 API — Builder 和快捷函数
+│   ├── goscapy/           # 完整 Builder 集合和快捷函数
 │   │   ├── goscapy.go     #   Builder 类型：EthernetBuilder、IPBuilder、TCPBuilder 等
 │   │   ├── shortcuts.go   #   一行式函数：EtherIPICMP、EtherARP、IPTCPBGP 等
 │   │   └── goscapy_test.go
 │   ├── sendrecv/          # Raw socket 包 I/O（平台相关）
-│   │   ├── sendrecv.go    #   公开 API：Send、Sendp、Recv、SendRecv、Sr、Sr1、Srp、Srp1
+│   │   ├── sendrecv.go    #   公开 API：SendRecvConfig、Send、Sendp、Recv 及兼容封装
 │   │   ├── sendrecv_darwin.go  # macOS：BPF 实现 L2，AF_INET/AF_INET6 实现 L3，IPv6 unicast hops
 │   │   ├── sendrecv_linux.go   # Linux：AF_PACKET 实现 L2，AF_INET/AF_INET6+HDRINCL 实现 L3
 │   │   ├── rawconn.go     #   RawConn — 直接 raw socket，支持零拷贝和 RecvInto
@@ -112,6 +115,7 @@ goscapy/
 │   │   └── *_test.go
 │   ├── sniff/             # 带 BPF 过滤的包捕获
 │   │   ├── sniff.go       #   Sniff（回调）、SniffChan（channel）、SniffConfig
+│   │   ├── iterator.go    #   实时和离线抓包的 range-over-func 迭代器
 │   │   ├── filter.go      #   通过 tcpdump -dd 编译过滤器，parseDDOutput
 │   │   └── *_test.go
 │   ├── pcap/              # 纯 Go pcap/pcapng 文件读写器
@@ -296,7 +300,19 @@ IP 分片重组的内部结构。以 `(src_ip, dst_ip, id, proto)` 为键。通�
 
 ## 5. API 接口
 
-### 5.1 Builder API（包 `goscapy`）
+### 5.0 根包 API（包 `goscapy`）
+
+模块根包覆盖常用协议栈，无需导入内部包。
+
+| 函数 | 说明 |
+|------|------|
+| `New(first Layer, rest ...Layer) *Packet` | 按从外到内顺序组合协议层并应用绑定 |
+| `Ethernet`、`IP`、`IPv6`、`UDP`、`TCP`、`ICMP`、`Raw` | 常用协议层构造器 |
+| `Parse(raw []byte) (*Packet, error)` | 从以太网帧开始解析 |
+| `ParseAs(raw []byte, protocol string) (*Packet, error)` | 从指定已注册协议开始解析 |
+| `Field[T](pkt *Packet, protocol, name string) (T, bool)` | 从第一个匹配协议层读取类型化字段 |
+
+### 5.1 完整 Builder API（包 `pkg/goscapy`）
 
 每种协议有一个 `*Builder` 类型，流式 setter 方法返回 builder 自身以支持链式调用。所有 builder 实现 `LayerBuilder` 接口（暴露 `.Layer()` 方法）。链式调用以 `.Build()` 结束，返回 `([]byte, error)`。
 
@@ -323,14 +339,14 @@ IP 分片重组的内部结构。以 `(src_ip, dst_ip, id, proto)` 为键。通�
 
 Builder 堆叠示例：
 ```go
-pkt, _ := goscapy.NewEthernet().
+pkt, _ := builder.NewEthernet().
     SrcMAC("aa:bb:cc:dd:ee:ff").DstMAC("ff:ff:ff:ff:ff:ff").
-    Over(goscapy.NewIP().SrcIP("10.0.0.1").DstIP("10.0.0.2")).
-    Over(goscapy.NewTCP().SrcPort(1234).DstPort(80).Flags(layers.TCPSyn)).
+    Over(builder.NewIP().SrcIP("10.0.0.1").DstIP("10.0.0.2")).
+    Over(builder.NewTCP().SrcPort(1234).DstPort(80).Flags(layers.TCPSyn)).
     Build()
 ```
 
-### 5.2 快捷函数（包 `goscapy`）
+### 5.2 快捷函数（包 `pkg/goscapy`）
 
 构建并序列化常见协议栈的一行式函数，使用合理默认值。
 
@@ -364,12 +380,34 @@ pkt, _ := goscapy.NewEthernet().
 | `DissectByProto(raw []byte, firstProto string) (*Packet, error)` | 从已知协议名解析 |
 
 **解析入口点：**
-- `packet.DissectEthernet` — 从以太网开始（兼容 `Dissect`）
+- `goscapy.Parse(raw)` 从以太网头开始解析。对于没有以太网头的 IPv4 包，使用 `goscapy.ParseAs(raw, "IP")`。
 - `"Ethernet"`、`"IP"`、`"IPv6"`、`"ARP"` 等 — 用于 `DissectByProto`
 
 ### 5.4 发送/接收 API（包 `sendrecv`）
 
-#### 核心函数
+#### 配置 API
+
+```go
+type SendRecvConfig struct {
+    Interface string
+    Timeout   time.Duration
+    Filter    []BPFInstruction
+    Match     MatchFunc
+    L2        bool
+    FirstOnly bool
+    Registry  *packet.Registry
+}
+
+func SendRecvWithConfig(ctx context.Context, pkt *packet.Packet, cfg SendRecvConfig) (*packet.Packet, []*packet.Packet, error)
+func (cfg SendRecvConfig) FirstResponse(ctx context.Context, pkt *packet.Packet) (*packet.Packet, error)
+func (cfg SendRecvConfig) Responses(ctx context.Context, pkt *packet.Packet) ([]*packet.Packet, error)
+```
+
+`FirstResponse` 返回第一个匹配响应；超时无响应时返回 `nil, nil`。
+`Responses` 收集匹配响应直到超时或取消。`Match` 为 nil 时接受所有包；
+需要 Scapy 风格匹配时设置 `DefaultMatch(pkt)`。
+
+#### 兼容封装
 
 | 函数 | 层 | 说明 |
 |----------|-------|-------------|
@@ -435,6 +473,9 @@ type SniffHandler func(pkt *packet.Packet) bool
 
 func Sniff(cfg SniffConfig, handler SniffHandler) error
 func SniffChan(cfg SniffConfig) (<-chan *packet.Packet, func())
+func (cfg SniffConfig) Packets(ctx context.Context) iter.Seq2[*packet.Packet, error]
+func (cfg OfflineConfig) Packets(ctx context.Context) iter.Seq2[*packet.Packet, error]
+func (cfg OfflineConfig) PacketsFrom(ctx context.Context, r io.Reader) iter.Seq2[*packet.Packet, error]
 func CompileFilter(filter string) ([]sendrecv.BPFInstruction, error)
 func CompileFilterOnIface(filter, iface string) ([]sendrecv.BPFInstruction, error)
 ```
@@ -759,6 +800,7 @@ packet.RegisterBinding(upper, lower, field string, value any)
 | 竞态检测 | `make test-race` | Makefile 显式目标，使用 `-race` 标志。 |
 | 覆盖率 | `make test-cover` | 生成 `coverage.out` 和可选的 HTML 报告。 |
 | 基准测试 | `make bench` | 所有包执行 `-bench=. -benchmem`。 |
+| 快速基准 | `make bench100` | 每项基准运行 100 次，报告内存分配。 |
 | 代码检查 | `make lint` | golangci-lint。 |
 | 仅构建 | `make vet` | `go vet ./...`。 |
 
@@ -786,8 +828,8 @@ packet.RegisterBinding(upper, lower, field string, value any)
 | 14 | sniff | 实时包捕获 |
 | 15 | bpf-filter | BPF 过滤器编译和使用 |
 | 16 | shortcuts | 所有一行式快捷函数 |
-| 17 | ping | 使用 Sr1 匹配的 ICMP ping |
-| 18 | traceroute | UDP traceroute 实现 |
+| 17 | ping | 使用 `SendRecvConfig.FirstResponse` 和 `DefaultMatch` 的 ICMP ping |
+| 18 | traceroute | 带自定义响应匹配的 ICMP traceroute |
 | 19 | raw-socket | RawConn 发送/接收 |
 | 20 | batch-raw-socket | BatchConn 批量操作 |
 | 21 | zerocopy | MSG_ZEROCOPY 发送 |

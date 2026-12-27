@@ -6,11 +6,10 @@ package main
 import (
 	"encoding/binary"
 	"fmt"
-	"net"
 	"time"
 
-	"github.com/smallnest/goscapy/pkg/goscapy"
-	"github.com/smallnest/goscapy/pkg/layers"
+	"github.com/smallnest/goscapy"
+	builder "github.com/smallnest/goscapy/pkg/goscapy"
 	"github.com/smallnest/goscapy/pkg/layers/ntp"
 )
 
@@ -22,17 +21,17 @@ func main() {
 
 	// 1. 使用 Builder API 构建 NTP 客户端请求
 	fmt.Println("--- 1. 构建 NTP 客户端请求 ---")
-	n := goscapy.NewNTP().
+	n := builder.NewNTP().
 		Mode(ntp.LINoWarning, 4, ntp.ModeClient).
 		Stratum(0).
 		Poll(4).
 		XmitTimestamp(timeToNTP(time.Now()))
 
-	pkt := goscapy.NewIP().
-		SrcIP("192.168.1.100").
-		DstIP("216.239.35.0").
-		Over(goscapy.NewUDP().SrcPort(12345).DstPort(123)).
-		Over(n)
+	pkt := goscapy.New(
+		goscapy.IP("192.168.1.100", "216.239.35.0"),
+		goscapy.UDP(12345, 123),
+		n,
+	)
 
 	raw, err := pkt.Build()
 	if err != nil {
@@ -102,17 +101,13 @@ func main() {
 
 	// 4. 构建 IP+UDP+NTP 并解剖
 	fmt.Println("--- 4. 构建 IP+UDP+NTP 并解剖 ---")
-	ip := layers.NewIP()
-	_ = ip.Set("src", mustParseIP("10.0.0.1"))
-	_ = ip.Set("dst", mustParseIP("10.0.0.2"))
-	udp := layers.NewUDP()
-	_ = udp.Set("sport", uint16(12345))
-	_ = udp.Set("dport", uint16(123))
-
-	fullPkt := ip.Over(udp)
 	ntpL := ntp.NewNTP()
 	_ = ntpL.Set("lvm", ntp.SetLVM(ntp.LINoWarning, 4, ntp.ModeClient))
-	fullPkt.Push(ntpL)
+	fullPkt := goscapy.New(
+		goscapy.IP("10.0.0.1", "10.0.0.2"),
+		goscapy.UDP(12345, 123),
+		ntpL,
+	)
 
 	raw, err = fullPkt.Build()
 	if err != nil {
@@ -136,12 +131,4 @@ func ntpToTime(ntpTs uint64) time.Time {
 	}
 	nanos := uint64(frac) * 1e9 / (1 << 32)
 	return time.Unix(int64(sec)-ntpEpochOffset, int64(nanos))
-}
-
-func mustParseIP(s string) []byte {
-	ip := net.ParseIP(s)
-	if ip == nil {
-		panic("invalid IP: " + s)
-	}
-	return ip.To4()
 }

@@ -5,7 +5,6 @@ import (
 	"github.com/smallnest/goscapy/pkg/layers/dns"
 	"github.com/smallnest/goscapy/pkg/layers/erspan"
 	"github.com/smallnest/goscapy/pkg/layers/lldp"
-	"github.com/smallnest/goscapy/pkg/packet"
 )
 
 // EtherIP builds an Ethernet + IPv4 packet with a raw payload.
@@ -15,7 +14,7 @@ func EtherIP(srcMAC, dstMAC, srcIP, dstIP string, payload []byte) ([]byte, error
 	return NewEthernet().
 		SrcMAC(srcMAC).DstMAC(dstMAC).
 		Over(NewIP().SrcIP(srcIP).DstIP(dstIP)).
-		Over(&rawBuilder{layers.NewRawWith(payload)}).
+		Over(layers.NewRawWith(payload)).
 		Build()
 }
 
@@ -81,18 +80,11 @@ func IPUDP(srcIP, dstIP string, srcPort, dstPort uint16) ([]byte, error) {
 		Build()
 }
 
-// rawBuilder is an internal adapter that wraps Raw layers as a LayerBuilder.
-type rawBuilder struct {
-	layer *packet.Layer
-}
-
-func (rb *rawBuilder) Layer() *packet.Layer { return rb.layer }
-
 // IPv6ICMPv6Echo builds an IPv6 + ICMPv6 Echo Request packet.
 func IPv6ICMPv6Echo(srcIP, dstIP string, id, seq uint16) ([]byte, error) {
 	return NewIPv6().SrcIP(srcIP).DstIP(dstIP).NH(58).
 		Over(NewICMPv6().Type(128).Code(0)).
-		Over(&rawBuilder{layers.NewICMPv6Echo(id, seq)}).
+		Over(layers.NewICMPv6Echo(id, seq)).
 		Build()
 }
 
@@ -111,7 +103,7 @@ func EtherIPUDPVXLAN(srcMAC, dstMAC, srcIP, dstIP string, vni uint32, innerPaylo
 		Over(NewIP().SrcIP(srcIP).DstIP(dstIP)).
 		Over(NewUDP().SrcPort(4789).DstPort(4789)).
 		Over(NewVXLAN().VNI(vni)).
-		Over(&rawBuilder{layers.NewRawWith(innerPayload)}).
+		Over(layers.NewRawWith(innerPayload)).
 		Build()
 }
 
@@ -126,7 +118,7 @@ func EtherIPGRE(srcMAC, dstMAC, srcIP, dstIP string, protoType uint16, key uint3
 	return NewEthernet().SrcMAC(srcMAC).DstMAC(dstMAC).
 		Over(NewIP().SrcIP(srcIP).DstIP(dstIP)).
 		Over(greBuilder).
-		Over(&rawBuilder{layers.NewRawWith(innerPayload)}).
+		Over(layers.NewRawWith(innerPayload)).
 		Build()
 }
 
@@ -158,7 +150,7 @@ func EtherLLDP(srcMAC string, du *lldp.LLDPDU) ([]byte, error) {
 		return nil, err
 	}
 	return NewEthernet().SrcMAC(srcMAC).DstMAC("01:80:c2:00:00:0e").Type(0x88CC).
-		Over(&rawBuilder{layers.NewRawWith(tlvData)}).
+		Over(layers.NewRawWith(tlvData)).
 		Build()
 }
 
@@ -174,7 +166,7 @@ func EtherIPGREERSPAN(srcMAC, dstMAC, srcIP, dstIP string, e *erspan.ERSPAN, inn
 	return NewEthernet().SrcMAC(srcMAC).DstMAC(dstMAC).
 		Over(NewIP().SrcIP(srcIP).DstIP(dstIP)).
 		Over(NewGRE().ProtocolType(0x88BE)).
-		Over(&rawBuilder{layers.NewRawWith(payload)}).
+		Over(layers.NewRawWith(payload)).
 		Build()
 }
 

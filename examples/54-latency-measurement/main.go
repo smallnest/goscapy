@@ -20,8 +20,8 @@ import (
 	"os"
 	"time"
 
+	"github.com/smallnest/goscapy"
 	"github.com/smallnest/goscapy/pkg/layers"
-	"github.com/smallnest/goscapy/pkg/packet"
 	"github.com/smallnest/goscapy/pkg/sendrecv"
 )
 
@@ -73,8 +73,9 @@ func runPingInto(conn *sendrecv.RawConn, count int, timeout time.Duration) {
 	oobBuf := make([]byte, 256) // sufficient for timestamp cmsg
 
 	for i := 0; i < count; i++ {
-		icmp := layers.NewICMPEcho(0xFACE, uint16(i+1))
-		pkt := packet.NewFrom(icmp)
+		pkt := goscapy.New(
+			goscapy.ICMP(layers.ICMPEchoRequest, 0).ID(0xFACE).Seq(uint16(i + 1)),
+		)
 		payload, err := pkt.Build()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "  build: %v\n", err)
@@ -125,8 +126,9 @@ func runPingInto(conn *sendrecv.RawConn, count int, timeout time.Duration) {
 // runPingOOB uses the convenience RecvmsgOOB wrapper.
 func runPingOOB(conn *sendrecv.RawConn, count int, timeout time.Duration) {
 	for i := 0; i < count; i++ {
-		icmp := layers.NewICMPEcho(0xBEEF, uint16(i+1))
-		pkt := packet.NewFrom(icmp)
+		pkt := goscapy.New(
+			goscapy.ICMP(layers.ICMPEchoRequest, 0).ID(0xBEEF).Seq(uint16(i + 1)),
+		)
 		payload, err := pkt.Build()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "  build: %v\n", err)

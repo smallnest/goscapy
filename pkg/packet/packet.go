@@ -177,16 +177,29 @@ func (p *Packet) Sync() {
 	}
 }
 
-// Validate checks that all layers have consistent field values.
+// Validate checks required conditional fields and whether MAC, IPv4, and IPv6
+// field values can be encoded. It does not calculate or verify checksums or
+// check that lengths match a serialized packet.
 func (p *Packet) Validate() error {
 	for i, l := range p.layers {
 		l = l.current()
 		for _, f := range l.fields {
 			if cf, ok := f.(*fields.ConditionalField); ok {
-				if cf.Active(l.values) {
-					if _, exists := l.values[f.Name()]; !exists {
-						return fmt.Errorf("packet: layer %d (%s) conditional field %q is active but has no value", i, l.Proto(), f.Name())
-					}
+				if !cf.Active(l.values) {
+					continue
+				}
+				if _, exists := l.values[f.Name()]; !exists {
+					return fmt.Errorf("packet: layer %d (%s) conditional field %q is active but has no value", i, l.Proto(), f.Name())
+				}
+				f = cf.Field
+			}
+			if addressSize(f) != 0 {
+				value, err := l.Get(f.Name())
+				if err != nil {
+					return err
+				}
+				if err := validateAddress(f, value); err != nil {
+					return fmt.Errorf("packet: layer %s field %s: %w", l.proto, f.Name(), err)
 				}
 			}
 		}

@@ -17,7 +17,8 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/smallnest/goscapy/pkg/goscapy"
+	"github.com/smallnest/goscapy"
+	builder "github.com/smallnest/goscapy/pkg/goscapy"
 	"github.com/smallnest/goscapy/pkg/layers/gre"
 )
 
@@ -47,17 +48,11 @@ func main() {
 	fmt.Println()
 
 	// 构建 GRE 隧道包，内层载荷是 IP 数据
-	grePkt := goscapy.NewEthernet().
-		DstMAC("00:aa:bb:cc:dd:ee").
-		SrcMAC("00:11:22:33:44:55").
-		Over(goscapy.NewIP().
-			SrcIP("10.0.0.1"). // 隧道源端 IP
-			DstIP("10.0.0.2"). // 隧道目标 IP
-			Proto(47)).        // 协议号: GRE
-		Over(goscapy.NewGRE().
-			ProtocolType(gre.ProtoIP). // 内层协议: IPv4
-			Key(0x12345678).           // GRE Key: 用于识别隧道
-			Seq(1))                    // 序列号: 用于排序
+	grePkt := goscapy.New(
+		goscapy.Ethernet("00:11:22:33:44:55", "00:aa:bb:cc:dd:ee"),
+		goscapy.IP("10.0.0.1", "10.0.0.2"),
+		builder.NewGRE().ProtocolType(gre.ProtoIP).Key(0x12345678).Seq(1),
+	)
 
 	greBytes, err := grePkt.Build()
 	if err != nil {
@@ -90,7 +85,7 @@ func main() {
 		192, 168, 2, 1, // 目标 IP
 	}
 
-	greEtherBytes, err := goscapy.EtherIPGRE(
+	greEtherBytes, err := builder.EtherIPGRE(
 		"00:11:22:33:44:55", // 外层源 MAC
 		"00:aa:bb:cc:dd:ee", // 外层目标 MAC
 		"10.0.0.1",          // 外层源 IP
@@ -127,7 +122,7 @@ func main() {
 		192, 168, 2, 1,
 	}
 
-	vxlanBytes, err := goscapy.EtherIPUDPVXLAN(
+	vxlanBytes, err := builder.EtherIPUDPVXLAN(
 		"00:11:22:33:44:55", // 外层源 MAC
 		"00:aa:bb:cc:dd:ee", // 外层目标 MAC
 		"10.0.0.1",          // 外层源 IP
@@ -151,19 +146,12 @@ func main() {
 	fmt.Println("--- 第四部分: VXLAN Builder API ---")
 	fmt.Println()
 
-	vxlanPkt := goscapy.NewEthernet().
-		DstMAC("00:aa:bb:cc:dd:ee").
-		SrcMAC("00:11:22:33:44:55").
-		Over(goscapy.NewIP().
-			SrcIP("10.0.0.1").
-			DstIP("10.0.0.2").
-			Proto(17)).
-		Over(goscapy.NewUDP().
-			SrcPort(4789). // VXLAN 标准端口
-			DstPort(4789)).
-		Over(goscapy.NewVXLAN().
-			VNI(100).    // VNI: 100
-			Flags(0x08)) // I flag (VNI 有效)
+	vxlanPkt := goscapy.New(
+		goscapy.Ethernet("00:11:22:33:44:55", "00:aa:bb:cc:dd:ee"),
+		goscapy.IP("10.0.0.1", "10.0.0.2"),
+		goscapy.UDP(4789, 4789),
+		builder.NewVXLAN().VNI(100).Flags(0x08),
+	)
 
 	vxlanBytes2, err := vxlanPkt.Build()
 	if err != nil {

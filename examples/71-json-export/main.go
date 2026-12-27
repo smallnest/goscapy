@@ -13,25 +13,20 @@ package main
 import (
 	"fmt"
 
-	"github.com/smallnest/goscapy/pkg/goscapy"
+	"github.com/smallnest/goscapy"
+	builder "github.com/smallnest/goscapy/pkg/goscapy"
 	"github.com/smallnest/goscapy/pkg/layers"
-	"github.com/smallnest/goscapy/pkg/packet"
 )
 
 func main() {
 	fmt.Println("=== goscapy 示例 71: JSON 序列化与外部工具联动 ===")
 	fmt.Println()
 
-	eth := layers.NewEthernetWith("aa:bb:cc:dd:ee:ff", "11:22:33:44:55:66", layers.EtherTypeIPv4)
-	ip := layers.NewIP()
-	_ = ip.Set("src", "192.168.1.1")
-	_ = ip.Set("dst", "8.8.8.8")
-	_ = ip.Set("proto", layers.IPProtoTCP)
-	tcp := layers.NewTCP()
-	_ = tcp.Set("sport", uint16(40000))
-	_ = tcp.Set("dport", uint16(443))
-	_ = tcp.Set("flags", layers.TCPSyn)
-	pkt := packet.NewFrom(eth, ip, tcp)
+	pkt := goscapy.New(
+		goscapy.Ethernet("11:22:33:44:55:66", "aa:bb:cc:dd:ee:ff").Type(layers.EtherTypeIPv4),
+		goscapy.IP("192.168.1.1", "8.8.8.8"),
+		goscapy.TCP(40000, 443).Flags(layers.TCPSyn),
+	)
 
 	// --- JSON 序列化 ---
 	fmt.Println("--- pkt.ToJSONIndent ---")
@@ -43,8 +38,8 @@ func main() {
 	fmt.Println()
 
 	// --- tcpdump 联动（如已安装）---
-	fmt.Println("--- goscapy.Tcpdump（如已安装 tcpdump）---")
-	out, err := goscapy.Tcpdump([]string{"-n", "-v"}, pkt)
+	fmt.Println("--- Tcpdump（如已安装 tcpdump）---")
+	out, err := builder.Tcpdump([]string{"-n", "-v"}, pkt)
 	if err != nil {
 		fmt.Printf("  跳过: %v\n", err)
 	} else {
@@ -52,5 +47,5 @@ func main() {
 	}
 	fmt.Println()
 
-	fmt.Println("提示: goscapy.Wireshark(pkt) 会把包写入临时 pcap 并打开 Wireshark。")
+	fmt.Println("提示: Wireshark(pkt) 会把包写入临时 pcap 并打开 Wireshark。")
 }

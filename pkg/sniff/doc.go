@@ -1,20 +1,32 @@
-// Package sniff provides high-level packet capture (sniffing) with BPF filter support.
+// Package sniff captures live packets and reads packets from pcap/pcapng
+// files, with optional BPF filtering.
 //
-// Use [SniffContext] for synchronous live capture or [Start] to receive
-// packets on a channel. [StartOffline] exposes the same [Capture] interface
-// for files. Drain the output before calling Wait, or call Stop if the
-// consumer exits early. Stop requests cancellation and Wait reports I/O
-// failures after cleanup. The older [SniffChan] and [SniffOfflineChan] APIs
-// cannot distinguish failures from normal completion.
+// # Range over packets
 //
-//	c, err := sniff.Start(ctx, sniff.SniffConfig{Iface: "eth0", Count: 5})
-//	if err != nil {
-//	    return err
-//	}
-//	for pkt := range c.Packets() {
+// [SniffConfig.Packets] captures live traffic and [OfflineConfig.Packets]
+// reads a capture file. Both return synchronous iterators:
+//
+//	cfg := sniff.SniffConfig{Iface: "eth0", Filter: "icmp", Count: 5}
+//	for pkt, err := range cfg.Packets(ctx) {
+//	    if err != nil {
+//	        return err
+//	    }
 //	    fmt.Println(pkt.Summary())
 //	}
-//	return c.Wait()
+//
+// For files, use the same loop with an [OfflineConfig] and its Path field.
+// [OfflineConfig.PacketsFrom] reads from an io.Reader without closing it.
+// The loop is synchronous and breaking closes the receiver or file. Unless the
+// loop exits early, capture failures and context cancellation yield one final
+// (nil, err). Offline captures skip undissectable records.
+//
+// # Callback, channel, and asynchronous APIs
+//
+// [Sniff] and [SniffContext] deliver packets to a callback. [Start] and
+// [StartOffline] return a [Capture] with a packet channel. Drain the channel
+// before calling Wait, or call Stop if the consumer exits early. Wait reports
+// I/O failures after cleanup. The older [SniffChan] and [SniffOfflineChan]
+// APIs cannot distinguish failures from normal completion.
 //
 // # BPF Filters
 //
@@ -25,14 +37,14 @@
 // with no external dependencies, and only falls back to tcpdump (must be on
 // PATH; may require root on macOS) for expressions outside that subset.
 //
-//	// Using a filter string (built-in assembler, no dependency for common cases):
-//	Sniff(SniffConfig{Iface: "eth0", Filter: "tcp port 80"}, handler)
+//	// Using a filter string with [SniffConfig.Packets]:
+//	cfg := SniffConfig{Iface: "eth0", Filter: "tcp port 80"}
 //
 //	// Using pre-compiled instructions (no dependencies):
 //	instructions := []sendrecv.BPFInstruction{
 //	    {Op: 0x06, Jt: 0, Jf: 0, K: 0x0000FFFF}, // accept all
 //	}
-//	Sniff(SniffConfig{Iface: "eth0", Instructions: instructions}, handler)
+//	cfg.Instructions = instructions
 //
 // Live capture may require elevated privileges. Offline files do not.
 package sniff

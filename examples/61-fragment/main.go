@@ -14,8 +14,8 @@ package main
 import (
 	"fmt"
 
+	"github.com/smallnest/goscapy"
 	"github.com/smallnest/goscapy/pkg/layers"
-	"github.com/smallnest/goscapy/pkg/packet"
 )
 
 func main() {
@@ -24,19 +24,15 @@ func main() {
 
 	// --- IPv4 分片 ---
 	fmt.Println("--- layers.Fragment（IPv4）---")
-	ip := layers.NewIP()
-	_ = ip.Set("src", "192.168.1.1")
-	_ = ip.Set("dst", "10.0.0.1")
-	_ = ip.Set("proto", layers.IPProtoUDP)
-	_ = ip.Set("id", uint16(0x1234))
-	udp := layers.NewUDP()
-	_ = udp.Set("sport", uint16(1111))
-	_ = udp.Set("dport", uint16(2222))
 	payload := make([]byte, 3000)
 	for i := range payload {
 		payload[i] = byte(i)
 	}
-	pkt := packet.NewFrom(ip, udp, layers.NewRawWith(payload))
+	pkt := goscapy.New(
+		goscapy.IP("192.168.1.1", "10.0.0.1").ID(0x1234),
+		goscapy.UDP(1111, 2222),
+		goscapy.Raw(payload),
+	)
 
 	frags, err := layers.Fragment(pkt, 1000)
 	if err != nil {
@@ -44,9 +40,7 @@ func main() {
 	}
 	fmt.Printf("原始 L4 负载约 3008 字节，按 1000 字节分片 → %d 个分片\n", len(frags))
 	for i, f := range frags {
-		fl := f.GetLayer("IP")
-		fragVal, _ := fl.Get("frag")
-		frag := fragVal.(uint16)
+		frag, _ := goscapy.Field[uint16](f, "IP", "frag")
 		mf := frag&0x2000 != 0
 		off := (frag & 0x1FFF) * 8
 		raw, _ := f.Build()
@@ -56,14 +50,11 @@ func main() {
 
 	// --- IPv6 分片 ---
 	fmt.Println("--- layers.Fragment6（IPv6）---")
-	ip6 := layers.NewIPv6()
-	_ = ip6.Set("src", "2001:db8::1")
-	_ = ip6.Set("dst", "2001:db8::2")
-	_ = ip6.Set("nh", layers.IPv6NextHdrUDP)
-	udp6 := layers.NewUDP()
-	_ = udp6.Set("sport", uint16(1111))
-	_ = udp6.Set("dport", uint16(2222))
-	pkt6 := packet.NewFrom(ip6, udp6, layers.NewRawWith(payload))
+	pkt6 := goscapy.New(
+		goscapy.IPv6("2001:db8::1", "2001:db8::2"),
+		goscapy.UDP(1111, 2222),
+		goscapy.Raw(payload),
+	)
 
 	frags6, err := layers.Fragment6(pkt6, 1000, 0xCAFEBABE)
 	if err != nil {
@@ -71,9 +62,7 @@ func main() {
 	}
 	fmt.Printf("IPv6 分片 → %d 个分片（共享 id=0xCAFEBABE）\n", len(frags6))
 	for i, f := range frags6 {
-		fh := f.GetLayer("IPv6 Fragment")
-		fragVal, _ := fh.Get("frag")
-		frag := fragVal.(uint16)
+		frag, _ := goscapy.Field[uint16](f, "IPv6 Fragment", "frag")
 		mf := frag&0x0001 != 0
 		off := (frag >> 3) * 8
 		raw, _ := f.Build()

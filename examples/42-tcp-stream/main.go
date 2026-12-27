@@ -12,10 +12,9 @@ package main
 
 import (
 	"fmt"
-	"net"
 
+	"github.com/smallnest/goscapy"
 	"github.com/smallnest/goscapy/pkg/layers"
-	"github.com/smallnest/goscapy/pkg/packet"
 	"github.com/smallnest/goscapy/pkg/tcpstream"
 )
 
@@ -75,22 +74,13 @@ func main() {
 }
 
 // mkPkt creates an IP+TCP(+payload) packet for testing.
-func mkPkt(srcIP, dstIP string, srcPort, dstPort uint16, seq uint32, flags uint8, payload []byte) *packet.Packet {
-	ip := layers.NewIP()
-	_ = ip.Set("src", net.ParseIP(srcIP))
-	_ = ip.Set("dst", net.ParseIP(dstIP))
-
-	tcp := layers.NewTCP()
-	_ = tcp.Set("sport", srcPort)
-	_ = tcp.Set("dport", dstPort)
-	_ = tcp.Set("seq", seq)
-	_ = tcp.Set("flags", flags)
-
-	pkt := ip.Over(tcp)
+func mkPkt(srcIP, dstIP string, srcPort, dstPort uint16, seq uint32, flags uint8, payload []byte) *goscapy.Packet {
+	pkt := goscapy.New(
+		goscapy.IP(srcIP, dstIP),
+		goscapy.TCP(srcPort, dstPort).Seq(seq).Flags(flags),
+	)
 	if len(payload) > 0 {
-		raw := layers.NewRaw()
-		_ = raw.Set("load", payload)
-		pkt.Push(raw)
+		pkt.Push(goscapy.Raw(payload))
 	}
 	return pkt
 }

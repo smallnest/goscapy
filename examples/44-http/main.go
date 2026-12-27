@@ -5,9 +5,9 @@ package main
 
 import (
 	"fmt"
-	"net"
 
-	"github.com/smallnest/goscapy/pkg/goscapy"
+	"github.com/smallnest/goscapy"
+	builder "github.com/smallnest/goscapy/pkg/goscapy"
 	"github.com/smallnest/goscapy/pkg/layers"
 	layershttp "github.com/smallnest/goscapy/pkg/layers/http"
 )
@@ -82,17 +82,17 @@ func main() {
 
 	// 6. 使用 Builder API 构建完整数据包
 	fmt.Println("--- 6. 构建 IP+TCP+HTTP 数据包 ---")
-	h := goscapy.NewHTTP().Request(
+	h := builder.NewHTTP().Request(
 		layershttp.MethodGet,
 		"/index.html",
 		map[string]string{"Host": "example.com"},
 		nil,
 	)
-	pkt := goscapy.NewIP().
-		SrcIP("192.168.1.100").
-		DstIP("93.184.216.34").
-		Over(goscapy.NewTCP().SrcPort(54321).DstPort(80)).
-		Over(h)
+	pkt := goscapy.New(
+		goscapy.IP("192.168.1.100", "93.184.216.34"),
+		goscapy.TCP(54321, 80),
+		h,
+	)
 
 	raw, err := pkt.Build()
 	if err != nil {
@@ -103,15 +103,10 @@ func main() {
 
 	// 7. 手动构建 TCP+HTTP 并解析
 	fmt.Println("--- 7. 手动解析 HTTP over TCP ---")
-	ip := layers.NewIP()
-	_ = ip.Set("src", net.ParseIP("10.0.0.1"))
-	_ = ip.Set("dst", net.ParseIP("10.0.0.2"))
-	tcp := layers.NewTCP()
-	_ = tcp.Set("sport", uint16(12345))
-	_ = tcp.Set("dport", uint16(80))
-	_ = tcp.Set("flags", uint8(layers.TCPSyn|layers.TCPAck))
-
-	httpPkt := ip.Over(tcp)
+	httpPkt := goscapy.New(
+		goscapy.IP("10.0.0.1", "10.0.0.2"),
+		goscapy.TCP(12345, 80).Flags(layers.TCPSyn|layers.TCPAck),
+	)
 	httpLayer := layershttp.NewHTTP()
 	_ = httpLayer.Set("raw", respRaw)
 	httpPkt.Push(httpLayer)

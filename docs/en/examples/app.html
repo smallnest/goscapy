@@ -18,309 +18,178 @@
 
     <main id="mainContent">
 
-      <!-- 1. DNS Query (A Record) -->
       <div class="section" id="dns-query">
         <div class="section-title">
           <div class="section-dot terracotta"></div>
           <h3>DNS Query — A Record Lookup</h3>
         </div>
-        <p>Build a DNS query for an A record. The standard DNS query is encapsulated in Ethernet + IP + UDP port 53. The <code>DNSQuestion</code> struct holds the domain name, query type, and class. <code>EncodeName()</code> converts dotted notation to DNS wire-format labels.</p>
-
-        <h3 style="margin-top:1rem;">🔨 Builder API</h3>
+        <p>Questions sets the question count and encodes the name.</p>
         <div class="code-block">
           <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
           <div class="code-body">
-<pre><span class="kw">import</span> (
-    <span class="str">"github.com/smallnest/goscapy/pkg/goscapy"</span>
+<pre><span class="kw">package</span> main
+
+<span class="kw">import</span> (
+    <span class="str">"fmt"</span>
+    <span class="str">"github.com/smallnest/goscapy"</span>
+    builder <span class="str">"github.com/smallnest/goscapy/pkg/goscapy"</span>
     <span class="str">"github.com/smallnest/goscapy/pkg/layers/dns"</span>
 )
 
-<span class="cmt">// Define the DNS question</span>
-questions := []dns.DNSQuestion{
-    {Name: <span class="str">"example.com"</span>, Type: dns.QtypeA, Class: dns.QclassIN},
-}
-
-<span class="cmt">// Build Ethernet + IP + UDP + DNS query</span>
-raw, err := goscapy.<span class="fn">NewEthernet</span>().
-    <span class="fn">SrcMAC</span>(<span class="str">"00:11:22:33:44:55"</span>).
-    <span class="fn">DstMAC</span>(<span class="str">"ff:ff:ff:ff:ff:ff"</span>).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewIP</span>().
-        <span class="fn">SrcIP</span>(<span class="str">"192.168.1.1"</span>).
-        <span class="fn">DstIP</span>(<span class="str">"8.8.8.8"</span>)).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewUDP</span>().
-        <span class="fn">SrcPort</span>(<span class="num">12345</span>).
-        <span class="fn">DstPort</span>(<span class="num">53</span>)).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewDNS</span>().
-        <span class="fn">ID</span>(<span class="num">0x1234</span>).
-        <span class="fn">Flags</span>(<span class="num">0x0100</span>).         <span class="cmt">// RD=1 (recursion desired)</span>
-        <span class="fn">Questions</span>(questions)).
-    <span class="fn">Build</span>()</pre>
-          </div>
-        </div>
-
-        <h3 style="margin-top:1rem;">⚡ Shortcut</h3>
-        <div class="code-block">
-          <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
-          <div class="code-body">
-<pre><span class="cmt">// EtherIPUDPDNS(srcMAC, dstMAC, srcIP, dstIP string, dnsPort uint16, questions []dns.DNSQuestion)</span>
-questions := []dns.DNSQuestion{
-    {Name: <span class="str">"example.com"</span>, Type: dns.QtypeA, Class: dns.QclassIN},
-}
-raw, err := goscapy.<span class="fn">EtherIPUDPDNS</span>(
-    <span class="str">"00:11:22:33:44:55"</span>, <span class="str">"ff:ff:ff:ff:ff:ff"</span>,
-    <span class="str">"192.168.1.1"</span>, <span class="str">"8.8.8.8"</span>,
-    <span class="num">53</span>,
-    questions,
-)</pre>
-          </div>
-        </div>
-
-        <h3 style="margin-top:1rem;">🔬 Dissect</h3>
-        <div class="code-block">
-          <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
-          <div class="code-body">
-<pre><span class="kw">import</span> <span class="str">"github.com/smallnest/goscapy/pkg/packet"</span>
-
-pkt, err := packet.<span class="fn">Dissect</span>(raw, packet.DissectEthernet)
-fmt.<span class="fn">Println</span>(pkt.<span class="fn">String</span>()) <span class="cmt">// "Ethernet / IP / UDP / DNS"</span>
-
-<span class="cmt">// Extract DNS question section</span>
-dnsLayer := pkt.<span class="fn">GetLayer</span>(<span class="str">"DNS"</span>)
-questions, err := dns.<span class="fn">GetQuestions</span>(dnsLayer)
-<span class="kw">for</span> _, q := <span class="kw">range</span> questions {
-    fmt.<span class="fn">Printf</span>(<span class="str">"Query: %s  Type=%d  Class=%d\n"</span>, q.Name, q.Type, q.Class)
+<span class="kw">func</span> <span class="fn">main</span>() {
+    questions := []dns.DNSQuestion{{Name: <span class="str">"example.com"</span>, Type: dns.QtypeA, Class: dns.QclassIN}}
+    raw, err := goscapy.<span class="fn">New</span>(
+        goscapy.<span class="fn">Ethernet</span>(<span class="str">"02:00:00:00:00:01"</span>, <span class="str">"02:00:00:00:00:02"</span>),
+        goscapy.<span class="fn">IP</span>(<span class="str">"192.0.2.1"</span>, <span class="str">"192.0.2.2"</span>),
+        goscapy.<span class="fn">UDP</span>(53000, 53),
+        builder.<span class="fn">NewDNS</span>().<span class="fn">ID</span>(42).<span class="fn">Flags</span>(0x0100).<span class="fn">Questions</span>(questions),
+    ).<span class="fn">Build</span>()
+    <span class="kw">if</span> err != nil {
+        <span class="fn">panic</span>(err)
+    }
+    decoded, err := goscapy.<span class="fn">Parse</span>(raw)
+    <span class="kw">if</span> err != nil {
+        <span class="fn">panic</span>(err)
+    }
+    fmt.<span class="fn">Println</span>(dns.<span class="fn">GetQuestions</span>(decoded.<span class="fn">GetLayer</span>(<span class="str">"DNS"</span>)))
 }</pre>
           </div>
         </div>
       </div>
 
-      <!-- 2. DNS Response -->
       <div class="section" id="dns-response">
         <div class="section-title">
           <div class="section-dot sage"></div>
           <h3>DNS Response — A Record Answer</h3>
         </div>
-        <p>Build a DNS response with an A record answer. The response has the QR flag set (flags <code>0x8180</code> = QR + RD + RA) and includes both a question section and an answer section. Use <code>BuildARData()</code> to construct the RDATA for A records.</p>
-
-        <h3 style="margin-top:1rem;">🔨 Builder API</h3>
+        <p>Use the same transaction ID as the query. Set the counts to match the encoded sections.</p>
         <div class="code-block">
           <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
           <div class="code-body">
-<pre>questions := []dns.DNSQuestion{
-    {Name: <span class="str">"example.com"</span>, Type: dns.QtypeA, Class: dns.QclassIN},
-}
-answers := []dns.DNSRR{
-    {
-        Name:     <span class="str">"example.com"</span>,
-        Type:     dns.QtypeA,
-        Class:    dns.QclassIN,
-        TTL:      <span class="num">300</span>,
-        RDLength: <span class="num">4</span>,
-        RData:    dns.<span class="fn">BuildARData</span>(<span class="str">"93.184.216.34"</span>),
-    },
-}
+<pre><span class="kw">package</span> main
 
-<span class="cmt">// Build DNS response data with questions + answers</span>
-dnsData := dns.<span class="fn">BuildDNSMessage</span>(questions, answers, <span class="kw">nil</span>, <span class="kw">nil</span>)
+<span class="kw">import</span> (
+    <span class="str">"fmt"</span>
+    <span class="str">"github.com/smallnest/goscapy"</span>
+    builder <span class="str">"github.com/smallnest/goscapy/pkg/goscapy"</span>
+    <span class="str">"github.com/smallnest/goscapy/pkg/layers/dns"</span>
+)
 
-raw, err := goscapy.<span class="fn">NewEthernet</span>().
-    <span class="fn">SrcMAC</span>(<span class="str">"00:aa:bb:cc:dd:ee"</span>).
-    <span class="fn">DstMAC</span>(<span class="str">"00:11:22:33:44:55"</span>).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewIP</span>().
-        <span class="fn">SrcIP</span>(<span class="str">"8.8.8.8"</span>).
-        <span class="fn">DstIP</span>(<span class="str">"192.168.1.1"</span>)).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewUDP</span>().
-        <span class="fn">SrcPort</span>(<span class="num">53</span>).
-        <span class="fn">DstPort</span>(<span class="num">12345</span>)).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewDNS</span>().
-        <span class="fn">ID</span>(<span class="num">0x1234</span>).
-        <span class="fn">Flags</span>(<span class="num">0x8180</span>).        <span class="cmt">// QR=1, RD=1, RA=1</span>
-        <span class="fn">Data</span>(dnsData)).
-    <span class="fn">Build</span>()</pre>
-          </div>
-        </div>
-
-        <h3 style="margin-top:1rem;">🔬 Dissect</h3>
-        <div class="code-block">
-          <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
-          <div class="code-body">
-<pre>pkt, err := packet.<span class="fn">Dissect</span>(raw, packet.DissectEthernet)
-
-dnsLayer := pkt.<span class="fn">GetLayer</span>(<span class="str">"DNS"</span>)
-
-<span class="cmt">// Parse questions</span>
-questions, _ := dns.<span class="fn">GetQuestions</span>(dnsLayer)
-
-<span class="cmt">// Parse answer resource records</span>
-answers, _ := dns.<span class="fn">GetAnswers</span>(dnsLayer)
-<span class="kw">for</span> _, rr := <span class="kw">range</span> answers {
-    fmt.<span class="fn">Printf</span>(<span class="str">"Answer: %s  Type=%d  TTL=%d"</span>, rr.Name, rr.Type, rr.TTL)
-    <span class="kw">if</span> rr.Type == dns.QtypeA {
-        fmt.<span class="fn">Printf</span>(<span class="str">"  IP=%s"</span>, dns.<span class="fn">ParseARData</span>(rr.RData))
+<span class="kw">func</span> <span class="fn">main</span>() {
+    questions := []dns.DNSQuestion{{Name: <span class="str">"example.com"</span>, Type: dns.QtypeA, Class: dns.QclassIN}}
+    answers := []dns.DNSRR{{
+        Name: <span class="str">"example.com"</span>, Type: dns.QtypeA, Class: dns.QclassIN,
+        TTL: 300, RDLength: 4, RData: dns.<span class="fn">BuildARData</span>(<span class="str">"192.0.2.10"</span>),
+    }}
+    data := dns.<span class="fn">BuildDNSMessage</span>(questions, answers, nil, nil)
+    raw, err := goscapy.<span class="fn">New</span>(
+        goscapy.<span class="fn">Ethernet</span>(<span class="str">"02:00:00:00:00:01"</span>, <span class="str">"02:00:00:00:00:02"</span>),
+        goscapy.<span class="fn">IP</span>(<span class="str">"192.0.2.2"</span>, <span class="str">"192.0.2.1"</span>),
+        goscapy.<span class="fn">UDP</span>(53, 53000),
+        builder.<span class="fn">NewDNS</span>().<span class="fn">ID</span>(42).<span class="fn">Flags</span>(0x8180).<span class="fn">QDCount</span>(1).<span class="fn">ANCount</span>(1).<span class="fn">Data</span>(data),
+    ).<span class="fn">Build</span>()
+    <span class="kw">if</span> err != nil {
+        <span class="fn">panic</span>(err)
     }
-    fmt.<span class="fn">Println</span>()
+    decoded, err := goscapy.<span class="fn">Parse</span>(raw)
+    <span class="kw">if</span> err != nil {
+        <span class="fn">panic</span>(err)
+    }
+    fmt.<span class="fn">Println</span>(dns.<span class="fn">GetAnswers</span>(decoded.<span class="fn">GetLayer</span>(<span class="str">"DNS"</span>)))
 }</pre>
           </div>
         </div>
-
-        <div class="tip">
-          <strong>Tip:</strong> DNS name encoding uses label compression — repeated domain names in the response reference earlier occurrences via pointers (top 2 bits = <code>0xC0</code>). <code>DecodeName()</code> handles this automatically.
-        </div>
       </div>
 
-      <!-- 3. DHCP Discover -->
       <div class="section" id="dhcp-discover">
         <div class="section-title">
           <div class="section-dot plum"></div>
           <h3>DHCP Discover</h3>
         </div>
-        <p>Build a DHCP Discover packet — the first message a client sends to find a DHCP server on the network. It uses broadcast addressing (255.255.255.255) and UDP ports 68 (client) → 67 (server). The MessageType TLV option (53) is set to <code>DHCPDISCOVER</code>.</p>
-
-        <h3 style="margin-top:1rem;">🔨 Builder API</h3>
+        <p>The client broadcasts from UDP port 68 to port 67. End the option list with EndOption.</p>
         <div class="code-block">
           <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
           <div class="code-body">
-<pre><span class="kw">import</span> (
-    <span class="str">"github.com/smallnest/goscapy/pkg/goscapy"</span>
+<pre><span class="kw">package</span> main
+
+<span class="kw">import</span> (
+    <span class="str">"fmt"</span>
+    <span class="str">"github.com/smallnest/goscapy"</span>
+    <span class="str">"github.com/smallnest/goscapy/pkg/fields"</span>
+    builder <span class="str">"github.com/smallnest/goscapy/pkg/goscapy"</span>
     <span class="str">"github.com/smallnest/goscapy/pkg/layers/dhcp"</span>
 )
 
-<span class="cmt">// Build DHCP options: MessageType + Parameter Request List + End</span>
-opts := dhcp.<span class="fn">BuildDHCPOptions</span>([]fields.TLVOption{
-    dhcp.<span class="fn">NewMessageTypeOption</span>(dhcp.DHCPDISCOVER),
-    dhcp.<span class="fn">NewParamListOption</span>([]<span class="type">uint8</span>{
-        dhcp.OptSubnetMask, dhcp.OptRouter, dhcp.OptDNS, dhcp.OptDomain,
-    }),
-    dhcp.<span class="fn">EndOption</span>(),
-})
-
-<span class="cmt">// Build Ethernet + IP + UDP + DHCP Discover</span>
-raw, err := goscapy.<span class="fn">NewEthernet</span>().
-    <span class="fn">SrcMAC</span>(<span class="str">"00:11:22:33:44:55"</span>).
-    <span class="fn">DstMAC</span>(<span class="str">"ff:ff:ff:ff:ff:ff"</span>).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewIP</span>().
-        <span class="fn">SrcIP</span>(<span class="str">"0.0.0.0"</span>).
-        <span class="fn">DstIP</span>(<span class="str">"255.255.255.255"</span>)).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewUDP</span>().
-        <span class="fn">SrcPort</span>(<span class="num">68</span>).
-        <span class="fn">DstPort</span>(<span class="num">67</span>)).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewDHCP</span>().
-        <span class="fn">XID</span>(<span class="num">0x12345678</span>).
-        <span class="fn">CHAddr</span>([]<span class="type">byte</span>{<span class="num">0x00</span>, <span class="num">0x11</span>, <span class="num">0x22</span>, <span class="num">0x33</span>, <span class="num">0x44</span>, <span class="num">0x55</span>}).
-        <span class="fn">Options</span>(opts)).
-    <span class="fn">Build</span>()</pre>
-          </div>
-        </div>
-
-        <h3 style="margin-top:1rem;">⚡ Shortcut</h3>
-        <div class="code-block">
-          <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
-          <div class="code-body">
-<pre><span class="cmt">// EtherIPUDPDHCP(srcMAC, dstMAC string, xid uint32, msgType uint8)</span>
-<span class="cmt">// Uses broadcast IP and DHCP client/server ports automatically</span>
-raw, err := goscapy.<span class="fn">EtherIPUDPDHCP</span>(
-    <span class="str">"00:11:22:33:44:55"</span>,   <span class="cmt">// client MAC</span>
-    <span class="str">"ff:ff:ff:ff:ff:ff"</span>,   <span class="cmt">// broadcast</span>
-    <span class="num">0x12345678</span>,            <span class="cmt">// transaction ID</span>
-    dhcp.DHCPDISCOVER,      <span class="cmt">// message type</span>
-)</pre>
-          </div>
-        </div>
-
-        <h3 style="margin-top:1rem;">🔬 Dissect</h3>
-        <div class="code-block">
-          <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
-          <div class="code-body">
-<pre>pkt, err := packet.<span class="fn">Dissect</span>(raw, packet.DissectEthernet)
-fmt.<span class="fn">Println</span>(pkt.<span class="fn">String</span>()) <span class="cmt">// "Ethernet / IP / UDP / DHCP"</span>
-
-dhcpLayer := pkt.<span class="fn">GetLayer</span>(<span class="str">"DHCP"</span>)
-
-<span class="cmt">// Get raw DHCP fields</span>
-xid, _ := dhcpLayer.<span class="fn">Get</span>(<span class="str">"xid"</span>)
-fmt.<span class="fn">Printf</span>(<span class="str">"XID: 0x%08x\n"</span>, xid)
-
-<span class="cmt">// Parse DHCP options from the options field</span>
-optsData, _ := dhcpLayer.<span class="fn">Get</span>(<span class="str">"options"</span>)
-opts, _ := dhcp.<span class="fn">ParseDHCPOptions</span>(optsData.([]<span class="type">byte</span>))
-mt := dhcp.<span class="fn">GetMessageType</span>(opts)
-fmt.<span class="fn">Printf</span>(<span class="str">"MessageType=%d (%s)\n"</span>, mt, dhcp.<span class="fn">MessageTypeString</span>(mt))</pre>
+<span class="kw">func</span> <span class="fn">main</span>() {
+    opts := dhcp.<span class="fn">BuildDHCPOptions</span>([]fields.TLVOption{
+        dhcp.<span class="fn">NewMessageTypeOption</span>(dhcp.DHCPDISCOVER),
+        dhcp.<span class="fn">NewParamListOption</span>([]uint8{dhcp.OptSubnetMask, dhcp.OptRouter}),
+        dhcp.<span class="fn">EndOption</span>(),
+    })
+    raw, err := goscapy.<span class="fn">New</span>(
+        goscapy.<span class="fn">Ethernet</span>(<span class="str">"02:00:00:00:00:01"</span>, <span class="str">"ff:ff:ff:ff:ff:ff"</span>),
+        goscapy.<span class="fn">IP</span>(<span class="str">"0.0.0.0"</span>, <span class="str">"255.255.255.255"</span>),
+        goscapy.<span class="fn">UDP</span>(68, 67),
+        builder.<span class="fn">NewDHCP</span>().<span class="fn">XID</span>(42).
+            <span class="fn">CHAddr</span>([]byte{2, 0, 0, 0, 0, 1}).<span class="fn">Options</span>(opts),
+    ).<span class="fn">Build</span>()
+    <span class="kw">if</span> err != nil {
+        <span class="fn">panic</span>(err)
+    }
+    decoded, err := goscapy.<span class="fn">Parse</span>(raw)
+    <span class="kw">if</span> err != nil {
+        <span class="fn">panic</span>(err)
+    }
+    fmt.<span class="fn">Println</span>(goscapy.Field[uint32](decoded, <span class="str">"DHCP"</span>, <span class="str">"xid"</span>))
+}</pre>
           </div>
         </div>
       </div>
 
-      <!-- 4. DHCP Offer -->
       <div class="section" id="dhcp-offer">
         <div class="section-title">
           <div class="section-dot amber"></div>
           <h3>DHCP Offer</h3>
         </div>
-        <p>Build a DHCP Offer — the server's response to a Discover. It proposes an IP address via <code>YIAddr</code> and includes lease options. The server sets <code>Op</code> to <code>BOOTREPLY</code> and populates SIAddr with its own address.</p>
-
-        <h3 style="margin-top:1rem;">🔨 Builder API</h3>
+        <p>YIAddr carries the offered address. Keep the client MAC and transaction ID.</p>
         <div class="code-block">
           <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
           <div class="code-body">
-<pre><span class="cmt">// Server-offered DHCP options</span>
-opts := dhcp.<span class="fn">BuildDHCPOptions</span>([]fields.TLVOption{
-    dhcp.<span class="fn">NewMessageTypeOption</span>(dhcp.DHCPOFFER),
-    dhcp.<span class="fn">NewServerIDOption</span>(<span class="str">"192.168.1.1"</span>),
-    dhcp.<span class="fn">NewLeaseTimeOption</span>(<span class="num">86400</span>),            <span class="cmt">// 24 hours</span>
-    dhcp.<span class="fn">NewSubnetMaskOption</span>(<span class="str">"255.255.255.0"</span>),
-    dhcp.<span class="fn">NewRouterOption</span>([]<span class="type">string</span>{<span class="str">"192.168.1.1"</span>}),
-    dhcp.<span class="fn">NewDNSOption</span>([]<span class="type">string</span>{<span class="str">"8.8.8.8"</span>, <span class="str">"8.8.4.4"</span>}),
-    dhcp.<span class="fn">NewDomainOption</span>(<span class="str">"example.com"</span>),
-    dhcp.<span class="fn">EndOption</span>(),
-})
+<pre><span class="kw">package</span> main
 
-raw, err := goscapy.<span class="fn">NewEthernet</span>().
-    <span class="fn">SrcMAC</span>(<span class="str">"00:aa:bb:cc:dd:ee"</span>).
-    <span class="fn">DstMAC</span>(<span class="str">"00:11:22:33:44:55"</span>).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewIP</span>().
-        <span class="fn">SrcIP</span>(<span class="str">"192.168.1.1"</span>).
-        <span class="fn">DstIP</span>(<span class="str">"255.255.255.255"</span>)).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewUDP</span>().
-        <span class="fn">SrcPort</span>(<span class="num">67</span>).
-        <span class="fn">DstPort</span>(<span class="num">68</span>)).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewDHCP</span>().
-        <span class="fn">Op</span>(dhcp.BOOTREPLY).
-        <span class="fn">XID</span>(<span class="num">0x12345678</span>).
-        <span class="fn">YIAddr</span>(<span class="str">"192.168.1.100"</span>).      <span class="cmt">// offered IP</span>
-        <span class="fn">SIAddr</span>(<span class="str">"192.168.1.1"</span>).        <span class="cmt">// server IP</span>
-        <span class="fn">CHAddr</span>([]<span class="type">byte</span>{<span class="num">0x00</span>, <span class="num">0x11</span>, <span class="num">0x22</span>, <span class="num">0x33</span>, <span class="num">0x44</span>, <span class="num">0x55</span>}).
-        <span class="fn">Options</span>(opts)).
-    <span class="fn">Build</span>()</pre>
-          </div>
-        </div>
+<span class="kw">import</span> (
+    <span class="str">"fmt"</span>
+    <span class="str">"github.com/smallnest/goscapy"</span>
+    <span class="str">"github.com/smallnest/goscapy/pkg/fields"</span>
+    builder <span class="str">"github.com/smallnest/goscapy/pkg/goscapy"</span>
+    <span class="str">"github.com/smallnest/goscapy/pkg/layers/dhcp"</span>
+    <span class="str">"net"</span>
+)
 
-        <h3 style="margin-top:1rem;">🔬 Dissect</h3>
-        <div class="code-block">
-          <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
-          <div class="code-body">
-<pre>pkt, err := packet.<span class="fn">Dissect</span>(raw, packet.DissectEthernet)
-dhcpLayer := pkt.<span class="fn">GetLayer</span>(<span class="str">"DHCP"</span>)
-
-<span class="cmt">// Read BOOTP header fields</span>
-yiaddr, _ := dhcpLayer.<span class="fn">Get</span>(<span class="str">"yiaddr"</span>)
-siaddr, _ := dhcpLayer.<span class="fn">Get</span>(<span class="str">"siaddr"</span>)
-fmt.<span class="fn">Printf</span>(<span class="str">"Offered IP: %s  Server: %s\n"</span>, yiaddr, siaddr)
-
-<span class="cmt">// Parse DHCP options</span>
-optsData, _ := dhcpLayer.<span class="fn">Get</span>(<span class="str">"options"</span>)
-opts, _ := dhcp.<span class="fn">ParseDHCPOptions</span>(optsData.([]<span class="type">byte</span>))
-mt := dhcp.<span class="fn">GetMessageType</span>(opts)
-fmt.<span class="fn">Printf</span>(<span class="str">"MessageType=%s\n"</span>, dhcp.<span class="fn">MessageTypeString</span>(mt))
-
-<span class="cmt">// Look up specific options</span>
-<span class="kw">if</span> lease := dhcp.<span class="fn">GetDHCPOption</span>(opts, dhcp.OptLeaseTime); lease != <span class="kw">nil</span> {
-    fmt.<span class="fn">Printf</span>(<span class="str">"Lease Time: %d seconds\n"</span>,
-        <span class="fn">binary.BigEndian.Uint32</span>(lease.Value))
+<span class="kw">func</span> <span class="fn">main</span>() {
+    opts := dhcp.<span class="fn">BuildDHCPOptions</span>([]fields.TLVOption{
+        dhcp.<span class="fn">NewMessageTypeOption</span>(dhcp.DHCPOFFER),
+        dhcp.<span class="fn">NewServerIDOption</span>(<span class="str">"192.0.2.1"</span>), dhcp.<span class="fn">NewLeaseTimeOption</span>(3600),
+        dhcp.<span class="fn">EndOption</span>(),
+    })
+    raw, err := goscapy.<span class="fn">New</span>(
+        goscapy.<span class="fn">Ethernet</span>(<span class="str">"02:00:00:00:00:02"</span>, <span class="str">"ff:ff:ff:ff:ff:ff"</span>),
+        goscapy.<span class="fn">IP</span>(<span class="str">"192.0.2.1"</span>, <span class="str">"255.255.255.255"</span>),
+        goscapy.<span class="fn">UDP</span>(67, 68),
+        builder.<span class="fn">NewDHCP</span>().<span class="fn">XID</span>(42).
+            <span class="fn">Op</span>(dhcp.BOOTREPLY).<span class="fn">YIAddr</span>(<span class="str">"192.0.2.10"</span>).
+            <span class="fn">CHAddr</span>([]byte{2, 0, 0, 0, 0, 1}).<span class="fn">Options</span>(opts),
+    ).<span class="fn">Build</span>()
+    <span class="kw">if</span> err != nil {
+        <span class="fn">panic</span>(err)
+    }
+    decoded, err := goscapy.<span class="fn">Parse</span>(raw)
+    <span class="kw">if</span> err != nil {
+        <span class="fn">panic</span>(err)
+    }
+    fmt.<span class="fn">Println</span>(goscapy.Field[net.IP](decoded, <span class="str">"DHCP"</span>, <span class="str">"yiaddr"</span>))
 }</pre>
           </div>
-        </div>
-
-        <div class="note">
-          <strong>Note:</strong> DHCP options use Type-Length-Value (TLV) encoding. <code>BuildDHCPOptions()</code> serializes a slice of <code>TLVOption</code> structs into wire format. Always end with <code>EndOption()</code> (type 255) to terminate the options list.
         </div>
       </div>
 

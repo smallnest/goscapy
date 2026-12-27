@@ -15,12 +15,19 @@ type decodedAddress struct {
 	size  int
 }
 
-func addressValue(v any) any {
-	a, ok := v.(*decodedAddress)
-	if !ok {
+type decodedBytes struct {
+	data []byte
+}
+
+func objectValue(v any) any {
+	switch value := v.(type) {
+	case *decodedAddress:
+		return value.load()
+	case *decodedBytes:
+		return value.data
+	default:
 		return v
 	}
-	return a.load()
 }
 
 func (a *decodedAddress) load() any {
@@ -50,6 +57,20 @@ func addressSize(f fields.Field) int {
 	default:
 		return 0
 	}
+}
+
+func validateAddress(field fields.Field, value any) error {
+	var buf [net.IPv6len]byte
+	var err error
+	switch addr := field.(type) {
+	case *fields.MACField:
+		_, err = addr.PackInto(buf[:], value)
+	case *fields.IPField:
+		_, err = addr.PackInto(buf[:], value)
+	case *fields.IPv6Field:
+		_, err = addr.PackInto(buf[:], value)
+	}
+	return err
 }
 
 // Ethernet and IP together contain four addresses. Keep their backing

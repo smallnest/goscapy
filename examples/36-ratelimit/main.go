@@ -20,8 +20,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/smallnest/goscapy"
 	"github.com/smallnest/goscapy/pkg/layers"
-	"github.com/smallnest/goscapy/pkg/packet"
 	"github.com/smallnest/goscapy/pkg/sendrecv"
 )
 
@@ -52,14 +52,6 @@ func main() {
 	// 创建限速器
 	limiter := sendrecv.NewTokenBucketLimiter(*pps, *burst)
 
-	// 构建 ICMP Echo Request 包
-	ip := layers.NewIP()
-	_ = ip.Set("src", srcIP.String())
-	_ = ip.Set("dst", *dst)
-	_ = ip.Set("proto", layers.IPProtoICMP)
-
-	icmp := layers.NewICMPEcho(0x1234, 0)
-
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -75,10 +67,12 @@ func main() {
 	sent := 0
 
 	for i := 0; *n == 0 || i < *n; i++ {
-		// 更新序列号
-		_ = icmp.Set("seq", uint16(i&0xffff))
-
-		pkt := packet.NewFrom(ip, icmp)
+		pkt := goscapy.New(
+			goscapy.IP(srcIP.String(), *dst),
+			goscapy.ICMP(layers.ICMPEchoRequest, 0).
+				ID(0x1234).
+				Seq(uint16(i)),
+		)
 
 		if err := sendrecv.SendWithLimiter(ctx, pkt, ifaceVal, limiter); err != nil {
 			if ctx.Err() != nil {

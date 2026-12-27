@@ -26,9 +26,9 @@ import (
 	"os"
 	"time"
 
+	"github.com/smallnest/goscapy"
 	"github.com/smallnest/goscapy/pkg/layers"
 	"github.com/smallnest/goscapy/pkg/p0f"
-	"github.com/smallnest/goscapy/pkg/packet"
 	"github.com/smallnest/goscapy/pkg/sniff"
 )
 
@@ -70,7 +70,7 @@ func runDemo(db *p0f.Database) {
 
 	testCases := []struct {
 		name   string
-		pkt    *packet.Packet
+		pkt    *goscapy.Packet
 		expect string
 	}{
 		{
@@ -124,7 +124,7 @@ func runSniff(db *p0f.Database, iface string) {
 		Timeout: 60 * time.Second,
 	}
 
-	handler := func(pkt *packet.Packet) bool {
+	handler := func(pkt *goscapy.Packet) bool {
 		result := p0f.P0fFingerprint(pkt, db)
 		if result.OS != "" {
 			fmt.Printf("[%-12s] %s  (confidence: %s, %v)\n",
@@ -139,56 +139,33 @@ func runSniff(db *p0f.Database, iface string) {
 	}
 }
 
-func linuxSynPkt(window uint16, ttl uint8, mss uint16, wscale uint8) *packet.Packet {
-	ip := layers.NewIP()
-	_ = ip.Set("ttl", ttl)
-	_ = ip.Set("proto", uint8(6))
-	_ = ip.Set("src", "10.0.0.1")
-	_ = ip.Set("dst", "10.0.0.2")
-	frag, _ := ip.Get("frag")
-	_ = ip.Set("frag", frag.(uint16)|0x4000)
-
-	tcp := layers.NewTCP()
-	_ = tcp.Set("sport", uint16(12345))
-	_ = tcp.Set("dport", uint16(80))
-	_ = tcp.Set("flags", uint8(layers.TCPSyn))
-	_ = tcp.Set("window", window)
-
-	var opts []layers.TCPOption
-	opts = append(opts, layers.TCPOptMSSVal(mss))
-	opts = append(opts, layers.TCPOptSACKPermVal())
-	opts = append(opts, layers.TCPOptWScaleVal(wscale))
-	opts = append(opts, layers.TCPOptNOPVal())
-	_ = tcp.Set("options", opts)
-
-	return packet.NewFrom(ip, tcp)
+func linuxSynPkt(window uint16, ttl uint8, mss uint16, wscale uint8) *goscapy.Packet {
+	return synPkt(window, ttl,
+		layers.TCPOptMSSVal(mss),
+		layers.TCPOptSACKPermVal(),
+		layers.TCPOptWScaleVal(wscale),
+		layers.TCPOptNOPVal(),
+	)
 }
 
-func macSynPkt(window uint16, ttl uint8, mss uint16, wscale uint8) *packet.Packet {
-	ip := layers.NewIP()
-	_ = ip.Set("ttl", ttl)
-	_ = ip.Set("proto", uint8(6))
-	_ = ip.Set("src", "10.0.0.1")
-	_ = ip.Set("dst", "10.0.0.2")
-	frag, _ := ip.Get("frag")
-	_ = ip.Set("frag", frag.(uint16)|0x4000)
+func macSynPkt(window uint16, ttl uint8, mss uint16, wscale uint8) *goscapy.Packet {
+	return synPkt(window, ttl,
+		layers.TCPOptMSSVal(mss),
+		layers.TCPOptSACKPermVal(),
+		layers.TCPOptNOPVal(),
+		layers.TCPOptWScaleVal(wscale),
+		layers.TCPOptTimestampVal(0, 0),
+	)
+}
 
-	tcp := layers.NewTCP()
-	_ = tcp.Set("sport", uint16(12345))
-	_ = tcp.Set("dport", uint16(80))
-	_ = tcp.Set("flags", uint8(layers.TCPSyn))
-	_ = tcp.Set("window", window)
-
-	// macOS-style options: MSS + SACK + NOP + WScale + Timestamp = 20 bytes
-	var opts []layers.TCPOption
-	opts = append(opts, layers.TCPOptMSSVal(mss))
-	opts = append(opts, layers.TCPOptSACKPermVal())
-	opts = append(opts, layers.TCPOptNOPVal())
-	opts = append(opts, layers.TCPOptWScaleVal(wscale))
-	opts = append(opts, layers.TCPOptTimestampVal(0, 0))
-	_ = tcp.Set("options", opts)
-
-	return packet.NewFrom(ip, tcp)
+func synPkt(window uint16, ttl uint8, opts ...layers.TCPOption) *goscapy.Packet {
+	return goscapy.New(
+		goscapy.IP("10.0.0.1", "10.0.0.2").TTL(ttl).Frag(0x4000),
+		goscapy.TCP(12345, 80).
+			Flags(layers.TCPSyn).
+			Window(window).
+			Options(opts...),
+	)
 }
 
 func defaultIface() string {

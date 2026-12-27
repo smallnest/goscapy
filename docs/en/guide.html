@@ -29,13 +29,14 @@
           <table>
             <thead><tr><th>Package</th><th>Import Path</th><th>Description</th></tr></thead>
             <tbody>
-              <tr><td><code>goscapy</code></td><td><code>pkg/goscapy</code></td><td>Builder API and shortcut functions — the main entry point</td></tr>
+              <tr><td><code>goscapy</code></td><td><code>github.com/smallnest/goscapy</code></td><td>Recommended API for common layers: <code>New</code>, <code>Field</code>, <code>Parse</code>, <code>ParseAs</code></td></tr>
+              <tr><td><code>goscapy</code> (builders)</td><td><code>pkg/goscapy</code></td><td>Complete protocol builder set and shortcut functions</td></tr>
               <tr><td><code>packet</code></td><td><code>pkg/packet</code></td><td>Core Packet/Layer types, Build, Dissect, field binding, protocol registration, Show/Summary introspection</td></tr>
               <tr><td><code>layers</code></td><td><code>pkg/layers</code></td><td>Protocol layer definitions (Ethernet, ARP, IP, TCP, UDP, ICMP, IPv6, NDP, Dot1Q, VXLAN, GRE, DNS, DHCP, and 40+ more)</td></tr>
               <tr><td><code>contrib</code></td><td><code>pkg/contrib</code></td><td>On-demand module system — import protocol packages and call <code>contrib.Load()</code> to register</td></tr>
               <tr><td><code>fields</code></td><td><code>pkg/fields</code></td><td>Field type system — serialization, deserialization, TLV options</td></tr>
-              <tr><td><code>sendrecv</code></td><td><code>pkg/sendrecv</code></td><td>Raw socket send/receive (Send, Sendp, Recv, SendRecv, BatchConn, UringConn, PacketMMAP)</td></tr>
-              <tr><td><code>sniff</code></td><td><code>pkg/sniff</code></td><td>Packet sniffing with BPF filter support</td></tr>
+              <tr><td><code>sendrecv</code></td><td><code>pkg/sendrecv</code></td><td>Config-driven send/receive, one-way send, matching, batch I/O, and platform optimizations</td></tr>
+              <tr><td><code>sniff</code></td><td><code>pkg/sniff</code></td><td>Live and offline packet iterators, callbacks, channels, and BPF filtering</td></tr>
               <tr><td><code>pcap</code></td><td><code>pkg/pcap</code></td><td>PCAP/pcapng file reading and writing (pure Go, no libpcap dependency)</td></tr>
               <tr><td><code>reassembly</code></td><td><code>pkg/reassembly</code></td><td>IP fragment reassembly — aggregates fragments by (src, dst, id, proto)</td></tr>
               <tr><td><code>tcpstream</code></td><td><code>pkg/tcpstream</code></td><td>TCP stream reassembly — tracks sessions, reassembles in sequence order</td></tr>
@@ -50,7 +51,7 @@
         </div>
         <div class="tip">
           <div class="admonition-title">💡 Tip</div>
-          Most users only need <code>goscapy</code> (builders + shortcuts) and <code>packet</code> (dissect + send). Import the others as needed.
+          Most packet code can start with the module root: <code>goscapy.New</code>, <code>Field</code>, <code>Parse</code>, and <code>ParseAs</code>. IPv4, IPv6, ICMP, and ICMPv6 helpers live there as well. Import <code>pkg/goscapy</code> for the complete builder set, and I/O packages only when needed.
         </div>
       </div>
 
@@ -60,14 +61,18 @@
           <div class="section-dot sage"></div>
           <h3>Builder API Reference</h3>
         </div>
-        <p>Every protocol has a Builder with fluent setter methods. Chain layers with <code>.Over()</code>, finalize with <code>.Build()</code>.</p>
+        <p>
+          For common protocols, use <code>goscapy.New</code> and helpers from the module root.
+          The complete builder set lives in <code>pkg/goscapy</code> (shown below as <code>builder</code>).
+          Chain layers with <code>.Over()</code>, then call <code>.Build()</code> on the resulting packet builder.
+        </p>
         <div class="code-block">
           <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
           <div class="code-body">
-<pre>raw, err := goscapy.<span class="fn">NewEthernet</span>().
+<pre>raw, err := builder.<span class="fn">NewEthernet</span>().
     <span class="fn">SrcMAC</span>(<span class="str">"..."</span>).<span class="fn">DstMAC</span>(<span class="str">"..."</span>).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewIP</span>().<span class="fn">SrcIP</span>(<span class="str">"..."</span>).<span class="fn">DstIP</span>(<span class="str">"..."</span>)).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewTCP</span>().<span class="fn">SrcPort</span>(<span class="num">80</span>).<span class="fn">DstPort</span>(<span class="num">8080</span>)).
+    <span class="fn">Over</span>(builder.<span class="fn">NewIP</span>().<span class="fn">SrcIP</span>(<span class="str">"..."</span>).<span class="fn">DstIP</span>(<span class="str">"..."</span>)).
+    <span class="fn">Over</span>(builder.<span class="fn">NewTCP</span>().<span class="fn">SrcPort</span>(<span class="num">80</span>).<span class="fn">DstPort</span>(<span class="num">8080</span>)).
     <span class="fn">Build</span>()</pre>
           </div>
         </div>
@@ -87,6 +92,7 @@
           <tr><td><code>TTL(ttl)</code></td><td><code>uint8</code></td><td>Time to live (default 64)</td></tr>
           <tr><td><code>Proto(p)</code></td><td><code>uint8</code></td><td>Protocol number (auto-set by binding)</td></tr>
           <tr><td><code>ID(id)</code></td><td><code>uint16</code></td><td>Identification field</td></tr>
+          <tr><td><code>Frag(f)</code></td><td><code>uint16</code></td><td>Flags and fragment offset</td></tr>
           <tr><td><code>Over(upper)</code></td><td><code>LayerBuilder</code></td><td>Stack an upper layer</td></tr>
         </tbody></table></div>
 
@@ -98,6 +104,7 @@
           <tr><td><code>Seq(s)</code></td><td><code>uint32</code></td><td>Sequence number</td></tr>
           <tr><td><code>Ack(a)</code></td><td><code>uint32</code></td><td>Acknowledgment number</td></tr>
           <tr><td><code>Window(w)</code></td><td><code>uint16</code></td><td>Window size</td></tr>
+          <tr><td><code>Options(opts...)</code></td><td><code>...layers.TCPOption</code></td><td>TCP options, padded to a 4-byte boundary</td></tr>
           <tr><td><code>Over(upper)</code></td><td><code>LayerBuilder</code></td><td>Stack an upper layer</td></tr>
         </tbody></table></div>
 
@@ -238,18 +245,18 @@
           <div class="section-dot amber"></div>
           <h3>Layer Binding</h3>
         </div>
-        <p>When you stack layers with <code>.Over()</code>, goscapy automatically infers fields between adjacent layers. For example, placing IP over Ethernet automatically sets <code>EtherType = 0x0800</code>.</p>
+        <p>When you compose layers with <code>goscapy.New</code> or stack builders with <code>.Over()</code>, goscapy automatically infers fields between adjacent layers. For example, placing IP over Ethernet automatically sets <code>EtherType = 0x0800</code>.</p>
         <div class="code-block">
           <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
           <div class="code-body">
 <pre><span class="cmt">// EtherType is auto-set to 0x0800 (IPv4)</span>
 <span class="cmt">// IP.Proto is auto-set to 1 (ICMP)</span>
-raw, _ := goscapy.<span class="fn">NewEthernet</span>().
-    <span class="fn">SrcMAC</span>(<span class="str">"aa:bb:cc:dd:ee:ff"</span>).
-    <span class="fn">DstMAC</span>(<span class="str">"ff:ff:ff:ff:ff:ff"</span>).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewIP</span>().<span class="fn">SrcIP</span>(<span class="str">"192.168.1.1"</span>).<span class="fn">DstIP</span>(<span class="str">"8.8.8.8"</span>)).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewICMP</span>().<span class="fn">Type</span>(<span class="num">8</span>).<span class="fn">Code</span>(<span class="num">0</span>)).
-    <span class="fn">Build</span>()</pre>
+pkt := goscapy.<span class="fn">New</span>(
+    goscapy.<span class="fn">Ethernet</span>(<span class="str">"aa:bb:cc:dd:ee:ff"</span>, <span class="str">"ff:ff:ff:ff:ff:ff"</span>),
+    goscapy.<span class="fn">IP</span>(<span class="str">"192.168.1.1"</span>, <span class="str">"8.8.8.8"</span>),
+    goscapy.<span class="fn">ICMP</span>(<span class="num">8</span>, <span class="num">0</span>),
+)
+raw, _ := pkt.<span class="fn">Build</span>()</pre>
           </div>
         </div>
         <div class="note">
@@ -314,7 +321,7 @@ packet.<span class="fn">RegisterTunnelPayload</span>(<span class="str">"VXLAN"</
           <div class="section-dot violet"></div>
           <h3>Auto Checksums</h3>
         </div>
-        <p>Checksums for IP, TCP, UDP, ICMP, ICMPv6, and IPv6 are computed automatically during <code>.Build()</code> via build hooks.</p>
+        <p>Checksums and derived fields for IP, TCP, UDP, ICMP, ICMPv6, and IPv6 are computed automatically during <code>.Build()</code> via build hooks.</p>
         <div class="table-wrapper"><table><thead><tr><th>Protocol</th><th>Auto-computed Fields</th></tr></thead><tbody>
           <tr><td>IP</td><td>Total length, header checksum</td></tr>
           <tr><td>TCP</td><td>Checksum (with pseudo-header)</td></tr>
@@ -470,7 +477,7 @@ contrib.<span class="fn">Loaded</span>()            <span class="cmt">// all loa
           <div class="section-dot terracotta"></div>
           <h3>Dissector Pipeline</h3>
         </div>
-        <p>The <code>Dissect</code> function parses raw bytes into a layered Packet:</p>
+<p><code>goscapy.Parse</code> parses an Ethernet frame, and <code>goscapy.ParseAs</code> starts at another registered protocol:</p>
         <ol>
           <li>Calling the start function to identify the first protocol</li>
           <li>Running the protocol's dissector to extract fields and determine header size</li>
@@ -482,16 +489,17 @@ contrib.<span class="fn">Loaded</span>()            <span class="cmt">// all loa
         <div class="code-block">
           <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
           <div class="code-body">
-<pre><span class="cmt">// Dissect starting from Ethernet</span>
-pkt, err := packet.<span class="fn">Dissect</span>(raw, packet.DissectEthernet)
+<pre><span class="cmt">// Dissect an Ethernet frame</span>
+pkt, err := goscapy.<span class="fn">Parse</span>(raw)
 
-<span class="cmt">// Or from IP directly</span>
-pkt, err := packet.<span class="fn">DissectByProto</span>(raw, <span class="str">"IP"</span>)
+<span class="cmt">// Or start from IP directly</span>
+pkt, err = goscapy.<span class="fn">ParseAs</span>(raw, <span class="str">"IP"</span>)
 
 <span class="cmt">// Access layers</span>
 pkt.<span class="fn">String</span>()              <span class="cmt">// "Ethernet / IP / TCP"</span>
 pkt.<span class="fn">GetLayer</span>(<span class="str">"IP"</span>)        <span class="cmt">// get IP layer</span>
-pkt.<span class="fn">HasLayer</span>(<span class="str">"TCP"</span>)       <span class="cmt">// true</span></pre>
+pkt.<span class="fn">HasLayer</span>(<span class="str">"TCP"</span>)       <span class="cmt">// true</span>
+port, ok := goscapy.<span class="fn">Field</span>[<span class="type">uint16</span>](pkt, <span class="str">"TCP"</span>, <span class="str">"dport"</span>)</pre>
           </div>
         </div>
       </div>
@@ -503,15 +511,16 @@ pkt.<span class="fn">HasLayer</span>(<span class="str">"TCP"</span>)       <span
           <h3>Send &amp; Receive</h3>
         </div>
         <div class="table-wrapper"><table><thead><tr><th>Function</th><th>Level</th><th>Description</th></tr></thead><tbody>
+          <tr><td><code>cfg.FirstResponse(ctx, pkt)</code></td><td>L3 or L2</td><td>Send and return the first matching response, or <code>nil, nil</code> on timeout</td></tr>
+          <tr><td><code>cfg.Responses(ctx, pkt)</code></td><td>L3 or L2</td><td>Send and collect matching responses until timeout or cancellation</td></tr>
           <tr><td><code>Send(pkt, iface)</code></td><td>L3</td><td>Send at IP level; OS adds Ethernet header</td></tr>
           <tr><td><code>Sendp(pkt, iface)</code></td><td>L2</td><td>Send full Ethernet frame; you control everything</td></tr>
           <tr><td><code>Recv(iface, timeout)</code></td><td>L2</td><td>Receive one packet and close</td></tr>
-          <tr><td><code>SendRecv(pkt, iface, timeout)</code></td><td>L3+L2</td><td>Send then collect all responses</td></tr>
-          <tr><td><code>SendRecv1(pkt, iface, timeout)</code></td><td>L3+L2</td><td>Send then return first response</td></tr>
+          <tr><td><code>SendRecv / Sr families</code></td><td>L3+L2</td><td>Compatibility wrappers around the config-driven exchange</td></tr>
         </tbody></table></div>
         <div class="note">
           <div class="admonition-title">📝 Note</div>
-          <code>SendRecv</code> opens the receiver <strong>before</strong> sending to avoid missing fast responses on loopback.
+          Configure <code>sendrecv.SendRecvConfig</code> once with <code>Interface</code> and <code>Timeout</code>. Each method call sends the packet and closes the receiver before returning. A nil <code>Match</code> accepts every packet. <code>sendrecv.DefaultMatch(pkt)</code> matches IPv4 and IPv6 replies, including ICMP and ICMPv6 Echo, and accepts TCP SYN-ACK or RST for a SYN probe. Set <code>L2: true</code> for Ethernet frames.
         </div>
 
         <h3>Raw Socket Wrapper (RawConn)</h3>
@@ -617,33 +626,53 @@ results, err := conn.<span class="fn">SendRecvBatch</span>(msgs)</pre>
           <div class="section-dot plum"></div>
           <h3>Sniffing</h3>
         </div>
-        <h3>Callback API</h3>
+        <h3>Range over packets</h3>
+        <p>Live capture and offline files use the same synchronous iterator. Break to stop; the receiver or file is closed automatically.</p>
         <div class="code-block">
           <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
           <div class="code-body">
-<pre>err := sniff.<span class="fn">Sniff</span>(sniff.<span class="type">SniffConfig</span>{
+<pre>cfg := sniff.<span class="type">SniffConfig</span>{
     Iface:   <span class="str">"eth0"</span>,
     Filter:  <span class="str">"icmp"</span>,
     Timeout: <span class="num">10</span> * time.Second,
-}, <span class="kw">func</span>(pkt *packet.<span class="type">Packet</span>) <span class="type">bool</span> {
-    fmt.<span class="fn">Println</span>(pkt.<span class="fn">String</span>())
-    <span class="kw">return</span> <span class="kw">true</span> <span class="cmt">// true = continue</span>
-})</pre>
+}
+<span class="kw">for</span> pkt, err := <span class="kw">range</span> cfg.<span class="fn">Packets</span>(ctx) {
+    <span class="kw">if</span> err != <span class="kw">nil</span> {
+        <span class="fn">log.Fatal</span>(err)
+    }
+    fmt.<span class="fn">Println</span>(pkt.<span class="fn">Summary</span>())
+}</pre>
           </div>
         </div>
-        <h3>Channel API</h3>
+        <h3>Offline and asynchronous capture</h3>
         <div class="code-block">
           <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
           <div class="code-body">
-<pre>ch, stop := sniff.<span class="fn">SniffChan</span>(sniff.<span class="type">SniffConfig</span>{
-    Iface: <span class="str">"eth0"</span>,
-    Count: <span class="num">10</span>,
-})
-<span class="kw">defer</span> <span class="fn">stop</span>()
-<span class="kw">for</span> pkt := <span class="kw">range</span> ch {
+<pre><span class="cmt">// Offline pcap/pcapng file</span>
+fileCfg := sniff.<span class="type">OfflineConfig</span>{Path: <span class="str">"capture.pcap"</span>}
+<span class="kw">for</span> pkt, err := <span class="kw">range</span> fileCfg.<span class="fn">Packets</span>(ctx) {
+    <span class="kw">if</span> err != <span class="kw">nil</span> {
+        <span class="fn">log.Fatal</span>(err)
+    }
     fmt.<span class="fn">Println</span>(pkt)
+}
+
+<span class="cmt">// Asynchronous capture with explicit error reporting</span>
+capture, err := sniff.<span class="fn">Start</span>(ctx, cfg)
+<span class="kw">if</span> err != <span class="kw">nil</span> {
+    <span class="fn">log.Fatal</span>(err)
+}
+<span class="kw">for</span> pkt := <span class="kw">range</span> capture.<span class="fn">Packets</span>() {
+    fmt.<span class="fn">Println</span>(pkt)
+}
+<span class="kw">if</span> err := capture.<span class="fn">Wait</span>(); err != <span class="kw">nil</span> {
+    <span class="fn">log.Fatal</span>(err)
 }</pre>
           </div>
+        </div>
+        <div class="note">
+          <div class="admonition-title">📝 Note</div>
+          Callback APIs (<code>Sniff</code>, <code>SniffOffline</code>) and legacy channel wrappers remain available. Prefer <code>Start</code> over <code>SniffChan</code> when asynchronous code needs to observe capture errors.
         </div>
 
         <h3>PacketMMAP (TPACKET_V3) API</h3>
@@ -676,19 +705,19 @@ fmt.<span class="fn">Printf</span>(<span class="str">"Received: %d | Dropped: %d
           <div class="section-dot amber"></div>
           <h3>BPF Filters</h3>
         </div>
-        <p>BPF expressions are compiled to kernel-level filters for maximum performance. Requires <code>tcpdump</code> on PATH for compilation.</p>
+        <p>BPF expressions are compiled to kernel-level filters. Common expressions use the built-in pure-Go assembler; unsupported live expressions may fall back to <code>tcpdump</code> on PATH.</p>
         <div class="code-block">
           <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
           <div class="code-body">
 <pre><span class="cmt">// Compile a filter string to BPF instructions</span>
 instructions, err := sniff.<span class="fn">CompileFilter</span>(<span class="str">"tcp port 80 and host 192.168.1.1"</span>)
 
-<span class="cmt">// Use pre-compiled instructions (bypasses tcpdump dependency)</span>
-ch, stop := sniff.<span class="fn">SniffChan</span>(sniff.<span class="type">SniffConfig</span>{
+<span class="cmt">// Use pre-compiled instructions</span>
+cfg := sniff.<span class="type">SniffConfig</span>{
     Iface:        <span class="str">"eth0"</span>,
     Instructions: instructions,
     Count:        <span class="num">100</span>,
-})</pre>
+}</pre>
           </div>
         </div>
         <div class="tip">

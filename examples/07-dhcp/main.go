@@ -18,7 +18,8 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/smallnest/goscapy/pkg/goscapy"
+	"github.com/smallnest/goscapy"
+	builder "github.com/smallnest/goscapy/pkg/goscapy"
 	"github.com/smallnest/goscapy/pkg/layers/dhcp"
 )
 
@@ -51,21 +52,13 @@ func main() {
 	clientMAC := []byte{0x00, 0x11, 0x22, 0x33, 0x44, 0x55}
 
 	// 构建 DHCP Discover 包
-	discoverPkt := goscapy.NewEthernet().
-		DstMAC("ff:ff:ff:ff:ff:ff"). // 广播
-		SrcMAC("00:11:22:33:44:55").
-		Over(goscapy.NewIP().
-			SrcIP("0.0.0.0").         // 客户端还没有 IP
-			DstIP("255.255.255.255"). // 广播
-			Proto(17)).               // UDP
-		Over(goscapy.NewUDP().
-			SrcPort(68).  // DHCP 客户端端口
-			DstPort(67)). // DHCP 服务器端口
-		Over(goscapy.NewDHCP().
-			Op(dhcp.BOOTREQUEST).           // BOOTP 操作: 请求
-			XID(0x12345678).                // 事务 ID (随机)
-			CHAddr(clientMAC).              // 客户端 MAC
-			MessageType(dhcp.DHCPDISCOVER)) // Option 53: Discover
+	discoverPkt := goscapy.New(
+		goscapy.Ethernet("00:11:22:33:44:55", "ff:ff:ff:ff:ff:ff"),
+		goscapy.IP("0.0.0.0", "255.255.255.255"),
+		goscapy.UDP(68, 67),
+		builder.NewDHCP().Op(dhcp.BOOTREQUEST).XID(0x12345678).
+			CHAddr(clientMAC).MessageType(dhcp.DHCPDISCOVER),
+	)
 
 	discoverBytes, err := discoverPkt.Build()
 	if err != nil {
@@ -86,21 +79,13 @@ func main() {
 	fmt.Println()
 
 	// 收到 Offer 后，客户端发送 Request 确认想要的 IP
-	requestPkt := goscapy.NewEthernet().
-		DstMAC("ff:ff:ff:ff:ff:ff").
-		SrcMAC("00:11:22:33:44:55").
-		Over(goscapy.NewIP().
-			SrcIP("0.0.0.0").
-			DstIP("255.255.255.255").
-			Proto(17)).
-		Over(goscapy.NewUDP().
-			SrcPort(68).
-			DstPort(67)).
-		Over(goscapy.NewDHCP().
-			Op(dhcp.BOOTREQUEST).
-			XID(0x12345678). // 同一个事务 ID
-			CHAddr(clientMAC).
-			MessageType(dhcp.DHCPREQUEST)) // Option 53: Request
+	requestPkt := goscapy.New(
+		goscapy.Ethernet("00:11:22:33:44:55", "ff:ff:ff:ff:ff:ff"),
+		goscapy.IP("0.0.0.0", "255.255.255.255"),
+		goscapy.UDP(68, 67),
+		builder.NewDHCP().Op(dhcp.BOOTREQUEST).XID(0x12345678).
+			CHAddr(clientMAC).MessageType(dhcp.DHCPREQUEST),
+	)
 
 	requestBytes, err := requestPkt.Build()
 	if err != nil {
@@ -116,23 +101,14 @@ func main() {
 	fmt.Println("--- 第三部分: DHCP Offer (服务器端) ---")
 	fmt.Println()
 
-	offerPkt := goscapy.NewEthernet().
-		DstMAC("00:11:22:33:44:55"). // 发给客户端
-		SrcMAC("aa:bb:cc:dd:ee:ff"). // 服务器 MAC
-		Over(goscapy.NewIP().
-			SrcIP("192.168.1.1"). // 服务器 IP
-			DstIP("255.255.255.255").
-			Proto(17)).
-		Over(goscapy.NewUDP().
-			SrcPort(67).
-			DstPort(68)).
-		Over(goscapy.NewDHCP().
-			Op(dhcp.BOOTREPLY). // BOOTP 操作: 应答
-			XID(0x12345678).
-			YIAddr("192.168.1.100"). // 提供给客户端的 IP
-			SIAddr("192.168.1.1").   // 服务器 IP
-			CHAddr(clientMAC).
-			MessageType(dhcp.DHCPOFFER)) // Option 53: Offer
+	offerPkt := goscapy.New(
+		goscapy.Ethernet("aa:bb:cc:dd:ee:ff", "00:11:22:33:44:55"),
+		goscapy.IP("192.168.1.1", "255.255.255.255"),
+		goscapy.UDP(67, 68),
+		builder.NewDHCP().Op(dhcp.BOOTREPLY).XID(0x12345678).
+			YIAddr("192.168.1.100").SIAddr("192.168.1.1").
+			CHAddr(clientMAC).MessageType(dhcp.DHCPOFFER),
+	)
 
 	offerBytes, err := offerPkt.Build()
 	if err != nil {
@@ -148,23 +124,14 @@ func main() {
 	fmt.Println("--- 第四部分: DHCP ACK ---")
 	fmt.Println()
 
-	ackPkt := goscapy.NewEthernet().
-		DstMAC("00:11:22:33:44:55").
-		SrcMAC("aa:bb:cc:dd:ee:ff").
-		Over(goscapy.NewIP().
-			SrcIP("192.168.1.1").
-			DstIP("255.255.255.255").
-			Proto(17)).
-		Over(goscapy.NewUDP().
-			SrcPort(67).
-			DstPort(68)).
-		Over(goscapy.NewDHCP().
-			Op(dhcp.BOOTREPLY).
-			XID(0x12345678).
-			YIAddr("192.168.1.100").
-			SIAddr("192.168.1.1").
-			CHAddr(clientMAC).
-			MessageType(dhcp.DHCPACK)) // Option 53: ACK
+	ackPkt := goscapy.New(
+		goscapy.Ethernet("aa:bb:cc:dd:ee:ff", "00:11:22:33:44:55"),
+		goscapy.IP("192.168.1.1", "255.255.255.255"),
+		goscapy.UDP(67, 68),
+		builder.NewDHCP().Op(dhcp.BOOTREPLY).XID(0x12345678).
+			YIAddr("192.168.1.100").SIAddr("192.168.1.1").
+			CHAddr(clientMAC).MessageType(dhcp.DHCPACK),
+	)
 
 	ackBytes, err := ackPkt.Build()
 	if err != nil {
@@ -180,7 +147,7 @@ func main() {
 	fmt.Println("--- 第五部分: Shortcut 函数 ---")
 	fmt.Println()
 
-	shortcutBytes, err := goscapy.EtherIPUDPDHCP(
+	shortcutBytes, err := builder.EtherIPUDPDHCP(
 		"00:11:22:33:44:55", // 源 MAC (客户端)
 		"ff:ff:ff:ff:ff:ff", // 目标 MAC (广播)
 		0x12345678,          // 事务 ID

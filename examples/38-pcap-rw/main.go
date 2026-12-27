@@ -18,16 +18,17 @@ package main
 import (
 	"flag"
 	"fmt"
+	"net"
 	"os"
 	"time"
 
+	"github.com/smallnest/goscapy"
 	"github.com/smallnest/goscapy/pkg/layers"
-	"github.com/smallnest/goscapy/pkg/packet"
 	"github.com/smallnest/goscapy/pkg/pcap"
 )
 
 func main() {
-	readFile := flag.String("f", "demp.pcap", "要读取的 pcap/pcapng 文件")
+	readFile := flag.String("f", "", "要读取的 pcap/pcapng 文件 (设置后不再写入)")
 	writeFile := flag.String("w", "", "输出 pcap 文件路径 (默认: /tmp/goscapy-demo.pcap)")
 	numPkts := flag.Int("n", 10, "写入的包数量")
 	flag.Parse()
@@ -70,7 +71,7 @@ func writePcapFile(filename string, count int) {
 
 	for i := range count {
 		// 构造不同类型的包
-		var pkt *packet.Packet
+		var pkt *goscapy.Packet
 		switch i % 3 {
 		case 0:
 			pkt = buildICMPPacket(i)
@@ -136,11 +137,10 @@ func readPcapFile(filename string) {
 		}
 
 		// 显示 IP 信息
-		ipLayer := pkt.GetLayer("IP")
-		if ipLayer != nil {
-			src, _ := ipLayer.Get("src")
-			dst, _ := ipLayer.Get("dst")
-			proto, _ := ipLayer.Get("proto")
+		if pkt.HasLayer("IP") {
+			src, _ := goscapy.Field[net.IP](pkt, "IP", "src")
+			dst, _ := goscapy.Field[net.IP](pkt, "IP", "dst")
+			proto, _ := goscapy.Field[uint8](pkt, "IP", "proto")
 			fmt.Printf("  IP: %v -> %v, proto=%v\n", src, dst, proto)
 		}
 
@@ -155,45 +155,40 @@ func readPcapFile(filename string) {
 	fmt.Printf("\n共读取 %d 个包\n", count)
 }
 
-func buildICMPPacket(seq int) *packet.Packet {
-	eth := layers.NewEthernetWith("ff:ff:ff:ff:ff:ff", "00:11:22:33:44:55", 0x0800)
-	ip := layers.NewIP()
-	_ = ip.Set("src", "192.168.1.100")
-	_ = ip.Set("dst", "192.168.1.1")
-	_ = ip.Set("proto", layers.IPProtoICMP)
-	icmp := layers.NewICMPEcho(0x1234, uint16(seq))
-	payload := layers.NewRawWith([]byte("goscapy pcap demo"))
-	return packet.NewFrom(eth, ip, icmp, payload)
+func buildICMPPacket(seq int) *goscapy.Packet {
+	return goscapy.New(
+		goscapy.Ethernet("00:11:22:33:44:55", "ff:ff:ff:ff:ff:ff").Type(layers.EtherTypeIPv4),
+		goscapy.IP("192.168.1.100", "192.168.1.1"),
+		goscapy.ICMP(layers.ICMPEchoRequest, 0).
+			ID(0x1234).
+			Seq(uint16(seq)),
+		goscapy.Raw([]byte("goscapy pcap demo")),
+	)
 }
 
-func buildTCPPacket(seq int) *packet.Packet {
-	eth := layers.NewEthernetWith("aa:bb:cc:dd:ee:ff", "00:11:22:33:44:55", 0x0800)
-	ip := layers.NewIP()
-	_ = ip.Set("src", "10.0.0.100")
-	_ = ip.Set("dst", "10.0.0.1")
-	_ = ip.Set("proto", layers.IPProtoTCP)
-	tcp := layers.NewTCPWith(uint16(40000+seq), 80, layers.TCPSyn|layers.TCPAck)
-	_ = tcp.Set("seq", uint32(seq*1000))
-	_ = tcp.Set("ack", uint32(1))
-	return packet.NewFrom(eth, ip, tcp)
+func buildTCPPacket(seq int) *goscapy.Packet {
+	return goscapy.New(
+		goscapy.Ethernet("aa:bb:cc:dd:ee:ff", "00:11:22:33:44:55").Type(layers.EtherTypeIPv4),
+		goscapy.IP("10.0.0.100", "10.0.0.1"),
+		goscapy.TCP(uint16(40000+seq), 80).
+			Flags(layers.TCPSyn|layers.TCPAck).
+			Seq(uint32(seq*1000)).
+			Ack(1),
+	)
 }
 
-func buildUDPPacket(seq int) *packet.Packet {
-	eth := layers.NewEthernetWith("00:aa:bb:cc:dd:ee", "00:11:22:33:44:55", 0x0800)
-	ip := layers.NewIP()
-	_ = ip.Set("src", "172.16.0.50")
-	_ = ip.Set("dst", "8.8.8.8")
-	_ = ip.Set("proto", layers.IPProtoUDP)
-	udp := layers.NewUDP()
-	_ = udp.Set("sport", uint16(12345))
-	_ = udp.Set("dport", uint16(53))
-	payload := layers.NewRawWith([]byte{
-		0x00, 0x01, // Transaction ID
-		0x01, 0x00, // Standard query
-		0x00, 0x01, // Questions: 1
-		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // Answer/Authority/Additional: 0
-	})
-	return packet.NewFrom(eth, ip, udp, payload)
+func buildUDPPacket(seq int) *goscapy.Packet {
+	return goscapy.New(
+		goscapy.Ethernet("00:11:22:33:44:55", "00:aa:bb:cc:dd:ee").Type(layers.EtherTypeIPv4),
+		goscapy.IP("172.16.0.50", "8.8.8.8"),
+		goscapy.UDP(12345, 53),
+		goscapy.Raw([]byte{
+			0x00, 0x01, // Transaction ID
+			0x01, 0x00, // Standard query
+			0x00, 0x01, // Questions: 1
+			0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // Answer/Authority/Additional: 0
+		}),
+	)
 }
 
 func linkTypeName(lt uint32) string {

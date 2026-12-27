@@ -16,8 +16,8 @@ import (
 	"os"
 	"time"
 
+	"github.com/smallnest/goscapy"
 	"github.com/smallnest/goscapy/pkg/layers"
-	"github.com/smallnest/goscapy/pkg/packet"
 	"github.com/smallnest/goscapy/pkg/sendrecv"
 )
 
@@ -34,11 +34,10 @@ func main() {
 	}
 
 	// 构造 ICMP Echo 探测包。
-	ip := layers.NewIP()
-	_ = ip.Set("dst", dst)
-	_ = ip.Set("proto", layers.IPProtoICMP)
-	icmp := layers.NewICMPEcho(0x1234, 1)
-	pkt := packet.NewFrom(ip, icmp)
+	pkt := goscapy.New(
+		goscapy.IP("0.0.0.0", dst),
+		goscapy.ICMP(layers.ICMPEchoRequest, 0).ID(0x1234).Seq(1),
+	)
 
 	fmt.Printf("=== SrLoop: 向 %s 发送 5 次 ICMP Echo，间隔 1s ===\n", dst)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

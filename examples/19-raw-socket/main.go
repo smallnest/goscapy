@@ -7,8 +7,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/smallnest/goscapy/pkg/layers"
-	"github.com/smallnest/goscapy/pkg/packet"
+	"github.com/smallnest/goscapy"
 	"github.com/smallnest/goscapy/pkg/sendrecv"
 )
 
@@ -29,8 +28,7 @@ func main() {
 	defer conn.Close()
 
 	// Build an ICMP Echo Request payload
-	icmp := layers.NewICMPEcho(0x5555, 1)
-	pkt := packet.NewFrom(icmp)
+	pkt := goscapy.New(goscapy.ICMP(8, 0).ID(0x5555).Seq(1))
 	payload, err := pkt.Build()
 	if err != nil {
 		log.Fatalf("Failed to build ICMP payload: %v", err)
@@ -56,8 +54,7 @@ func main() {
 	// 2. Using a second RawConn to send and receive
 	fmt.Println("\n=== Testing Send / Recv with a second RawConn ===")
 	// Build another ICMP Echo Request payload
-	icmp2 := layers.NewICMPEcho(0x6666, 1)
-	pkt2 := packet.NewFrom(icmp2)
+	pkt2 := goscapy.New(goscapy.ICMP(8, 0).ID(0x6666).Seq(1))
 	payload2, err := pkt2.Build()
 	if err != nil {
 		log.Fatalf("Failed to build ICMP payload 2: %v", err)
@@ -87,23 +84,18 @@ func main() {
 		log.Fatalf("Recv error: %v", err)
 	}
 
-	fmt.Printf("Received %d bytes from %s using RecvRaw\n", len(data2), srcIP2)
+	fmt.Printf("Received %d bytes from %s using RawConn\n", len(data2), srcIP2)
 
-	// Dissect response to inspect it
-	ipStartFn := func(_ []byte) (string, error) {
-		return "IP", nil
-	}
-	pktReply, err := packet.Dissect(data2, ipStartFn)
+	// Parse the response starting at the IP layer to inspect it
+	pktReply, err := goscapy.ParseAs(data2, "IP")
 	if err != nil {
-		log.Fatalf("Failed to dissect received packet: %v", err)
+		log.Fatalf("Failed to parse received packet: %v", err)
 	}
 
 	fmt.Println("Packet structure:", pktReply.String())
-	icmpLayer := pktReply.GetLayer("ICMP")
-	if icmpLayer != nil {
-		icmpType, _ := icmpLayer.Get("type")
-		icmpCode, _ := icmpLayer.Get("code")
-		icmpID, _ := icmpLayer.Get("id")
+	if icmpType, ok := goscapy.Field[uint8](pktReply, "ICMP", "type"); ok {
+		icmpCode, _ := goscapy.Field[uint8](pktReply, "ICMP", "code")
+		icmpID, _ := goscapy.Field[uint16](pktReply, "ICMP", "id")
 		fmt.Printf("ICMP Layer details: type=%v, code=%v, id=0x%x\n", icmpType, icmpCode, icmpID)
 	}
 }

@@ -14,7 +14,7 @@ goscapy is a pure-Go library for crafting, dissecting, sending, receiving, and s
 - **Dissect** raw bytes into structured, typed packet objects with automatic protocol detection
 - **Send** packets at L2 (full Ethernet frames) or L3 (IP-level, OS handles framing) via raw sockets
 - **Receive** packets from network interfaces with BPF filtering
-- **Sniff** live traffic with callback or channel-based APIs, BPF filter support
+- **Sniff** live or offline traffic with synchronous iterators, callbacks, or channels, with BPF filter support
 - **Read/write pcap/pcapng** files in pure Go (no libpcap dependency)
 - **Reassemble** IP fragments into complete packets
 - **Rate-limit** packet transmission with token bucket algorithm
@@ -28,7 +28,7 @@ goscapy is a pure-Go library for crafting, dissecting, sending, receiving, and s
 
 ### 1.3 Architecture Style
 
-Single-module Go library with layered internal architecture: **Field types → Layer definitions → Packet assembly/dissection → Builder/Shortcut API → Platform-specific I/O**. The public API surface is split across 8 packages: `goscapy` (builders/shortcuts), `packet` (core types), `layers` (protocol definitions), `fields` (field type system), `sendrecv` (raw socket I/O), `sniff` (capture), `pcap` (file I/O), and `reassembly` (IP fragment reassembly).
+Single-module Go library with layered internal architecture: **Field types → Layer definitions → Packet assembly/dissection → Builder/Shortcut API → Platform-specific I/O**. The public API starts at the module root `goscapy` (common constructors, parse, typed fields) and continues into `pkg/goscapy` (complete builders/shortcuts), `packet`, `layers`, `fields`, `sendrecv`, `sniff`, `pcap`, and `reassembly`.
 
 ---
 
@@ -51,6 +51,9 @@ Single-module Go library with layered internal architecture: **Field types → L
 
 ```
 goscapy/
+├── goscapy.go             # Root API: New, Parse, ParseAs, Field, common layer helpers
+├── doc.go                 # Root package documentation
+├── benchmark_test.go      # Root API benchmarks
 ├── pkg/
 │   ├── fields/            # Field type system — serialization/deserialization primitives
 │   │   ├── field.go       #   Field interface, Desc metadata
@@ -89,12 +92,12 @@ goscapy/
 │   │   ├── ospf/          #   OSPFv2 header
 │   │   ├── bgp/           #   BGP common header
 │   │   └── quic/          #   QUIC Long Header
-│   ├── goscapy/           # Top-level public API — Builders and Shortcuts
+│   ├── goscapy/           # Complete builder set and shortcut functions
 │   │   ├── goscapy.go     #   Builder types: EthernetBuilder, IPBuilder, TCPBuilder, etc.
 │   │   ├── shortcuts.go   #   One-liner functions: EtherIPICMP, EtherARP, IPTCPBGP, etc.
 │   │   └── goscapy_test.go
 │   ├── sendrecv/          # Raw socket packet I/O (platform-specific)
-│   │   ├── sendrecv.go    #   Public API: Send, Sendp, Recv, SendRecv, Sr, Sr1, Srp, Srp1
+│   │   ├── sendrecv.go    #   Public API: SendRecvConfig, Send, Sendp, Recv, and compatibility wrappers
 │   │   ├── sendrecv_darwin.go  # macOS: BPF for L2, AF_INET/AF_INET6 for L3, IPv6 unicast hops
 │   │   ├── sendrecv_linux.go   # Linux: AF_PACKET for L2, AF_INET/AF_INET6+HDRINCL for L3
 │   │   ├── rawconn.go     #   RawConn — direct raw socket with optional zero-copy, RecvInto
@@ -112,6 +115,7 @@ goscapy/
 │   │   └── *_test.go
 │   ├── sniff/             # Packet capture with BPF filtering
 │   │   ├── sniff.go       #   Sniff (callback), SniffChan (channel), SniffConfig
+│   │   ├── iterator.go    #   Range-over-func iterators for live and offline captures
 │   │   ├── filter.go      #   CompileFilter via tcpdump -dd, parseDDOutput
 │   │   └── *_test.go
 │   ├── pcap/              # Pure-Go pcap/pcapng file reader and writer
@@ -296,7 +300,19 @@ Phase 4: Return concatenated wire-format bytes
 
 ## 5. API Surface
 
-### 5.1 Builder API (package `goscapy`)
+### 5.0 Root API (package `goscapy`)
+
+The module root covers common protocol stacks without importing internal packages.
+
+| Function | Description |
+|----------|-------------|
+| `New(first Layer, rest ...Layer) *Packet` | Compose layers from outermost to innermost and apply bindings |
+| `Ethernet`, `IP`, `IPv6`, `UDP`, `TCP`, `ICMP`, `Raw` | Common layer constructors |
+| `Parse(raw []byte) (*Packet, error)` | Parse an Ethernet frame |
+| `ParseAs(raw []byte, protocol string) (*Packet, error)` | Parse from a named registered protocol |
+| `Field[T](pkt *Packet, protocol, name string) (T, bool)` | Read a typed field from the first matching layer |
+
+### 5.1 Complete Builder API (package `pkg/goscapy`)
 
 Each protocol has a `*Builder` type with fluent setter methods returning the builder for chaining. All builders implement `LayerBuilder` (exposes `.Layer()`). Chain terminates with `.Build()` returning `([]byte, error)`.
 
@@ -323,14 +339,14 @@ Each protocol has a `*Builder` type with fluent setter methods returning the bui
 
 Builder stacking example:
 ```go
-pkt, _ := goscapy.NewEthernet().
+pkt, _ := builder.NewEthernet().
     SrcMAC("aa:bb:cc:dd:ee:ff").DstMAC("ff:ff:ff:ff:ff:ff").
-    Over(goscapy.NewIP().SrcIP("10.0.0.1").DstIP("10.0.0.2")).
-    Over(goscapy.NewTCP().SrcPort(1234).DstPort(80).Flags(layers.TCPSyn)).
+    Over(builder.NewIP().SrcIP("10.0.0.1").DstIP("10.0.0.2")).
+    Over(builder.NewTCP().SrcPort(1234).DstPort(80).Flags(layers.TCPSyn)).
     Build()
 ```
 
-### 5.2 Shortcut Functions (package `goscapy`)
+### 5.2 Shortcut Functions (package `pkg/goscapy`)
 
 One-liner functions that build and serialize common protocol stacks with sensible defaults.
 
@@ -364,12 +380,34 @@ One-liner functions that build and serialize common protocol stacks with sensibl
 | `DissectByProto(raw []byte, firstProto string) (*Packet, error)` | Parse from known protocol name |
 
 **Dissect entry points:**
-- `packet.DissectEthernet` — start from Ethernet (for `Dissect` compat)
+- `goscapy.Parse(raw)` starts at Ethernet. Use `goscapy.ParseAs(raw, "IP")` for a bare IPv4 packet.
 - `"Ethernet"`, `"IP"`, `"IPv6"`, `"ARP"`, etc. — for `DissectByProto`
 
 ### 5.4 Send/Recv API (package `sendrecv`)
 
-#### Core Functions
+#### Configuration API
+
+```go
+type SendRecvConfig struct {
+    Interface string
+    Timeout   time.Duration
+    Filter    []BPFInstruction
+    Match     MatchFunc
+    L2        bool
+    FirstOnly bool
+    Registry  *packet.Registry
+}
+
+func SendRecvWithConfig(ctx context.Context, pkt *packet.Packet, cfg SendRecvConfig) (*packet.Packet, []*packet.Packet, error)
+func (cfg SendRecvConfig) FirstResponse(ctx context.Context, pkt *packet.Packet) (*packet.Packet, error)
+func (cfg SendRecvConfig) Responses(ctx context.Context, pkt *packet.Packet) ([]*packet.Packet, error)
+```
+
+`FirstResponse` returns the first matching response, or `nil, nil` on timeout.
+`Responses` collects matching responses until timeout or cancellation. A nil
+`Match` accepts every packet; use `DefaultMatch(pkt)` for Scapy-style matching.
+
+#### Compatibility Wrappers
 
 | Function | Layer | Description |
 |----------|-------|-------------|
@@ -435,6 +473,9 @@ type SniffHandler func(pkt *packet.Packet) bool
 
 func Sniff(cfg SniffConfig, handler SniffHandler) error
 func SniffChan(cfg SniffConfig) (<-chan *packet.Packet, func())
+func (cfg SniffConfig) Packets(ctx context.Context) iter.Seq2[*packet.Packet, error]
+func (cfg OfflineConfig) Packets(ctx context.Context) iter.Seq2[*packet.Packet, error]
+func (cfg OfflineConfig) PacketsFrom(ctx context.Context, r io.Reader) iter.Seq2[*packet.Packet, error]
 func CompileFilter(filter string) ([]sendrecv.BPFInstruction, error)
 func CompileFilterOnIface(filter, iface string) ([]sendrecv.BPFInstruction, error)
 ```
@@ -759,6 +800,7 @@ When `upper` is stacked on `lower`, `lower.field` is automatically set to `value
 | Race | `make test-race` | Explicit Makefile target using `-race` flag. |
 | Coverage | `make test-cover` | Generates `coverage.out` and optional HTML report. |
 | Benchmarks | `make bench` | `-bench=. -benchmem` across all packages. |
+| Quick benchmarks | `make bench100` | Run every benchmark for 100 iterations with allocation counts. |
 | Lint | `make lint` | golangci-lint. |
 | Build-only | `make vet` | `go vet ./...`. |
 
@@ -786,8 +828,8 @@ When `upper` is stacked on `lower`, `lower.field` is automatically set to `value
 | 14 | sniff | Live packet capture |
 | 15 | bpf-filter | BPF filter compilation and use |
 | 16 | shortcuts | All one-liner shortcut functions |
-| 17 | ping | ICMP ping with Sr1 matching |
-| 18 | traceroute | UDP traceroute implementation |
+| 17 | ping | ICMP ping with `SendRecvConfig.FirstResponse` and `DefaultMatch` |
+| 18 | traceroute | ICMP traceroute with custom response matching |
 | 19 | raw-socket | RawConn send/receive |
 | 20 | batch-raw-socket | BatchConn batch operations |
 | 21 | zerocopy | MSG_ZEROCOPY send |

@@ -9,8 +9,8 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/smallnest/goscapy"
 	"github.com/smallnest/goscapy/pkg/layers"
-	"github.com/smallnest/goscapy/pkg/packet"
 	"github.com/smallnest/goscapy/pkg/sendrecv"
 )
 
@@ -39,8 +39,9 @@ func main() {
 
 	// We wrap it in a raw packet.
 	// Since raw sockets accept raw layer 3 payloads, we can build a packet with a dummy ICMP header and our large payload.
-	icmp := layers.NewICMPEcho(0x1234, 1)
-	pkt := packet.NewFrom(icmp)
+	pkt := goscapy.New(
+		goscapy.ICMP(layers.ICMPEchoRequest, 0).ID(0x1234).Seq(1),
+	)
 	pktPayload, err := pkt.Build()
 	if err != nil {
 		log.Fatalf("Failed to build ICMP payload: %v", err)

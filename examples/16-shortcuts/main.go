@@ -12,10 +12,12 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"log"
 
-	"github.com/smallnest/goscapy/pkg/goscapy"
+	"github.com/smallnest/goscapy"
+	builder "github.com/smallnest/goscapy/pkg/goscapy"
 	"github.com/smallnest/goscapy/pkg/layers"
 	"github.com/smallnest/goscapy/pkg/layers/dhcp"
 	"github.com/smallnest/goscapy/pkg/layers/dns"
@@ -41,6 +43,9 @@ func main() {
 	//   - 需要精细控制每个字段
 	//   - 非标准协议组合
 	//   - 需要访问 Packet 对象（如发送/接收）
+	//
+	// 说明: 完整 Shortcut 与 Builder 位于 pkg/goscapy；
+	// 根包 goscapy 提供常用协议的简洁构造器 goscapy.New。
 
 	// -----------------------------------------------------------------------
 	// 1. EtherIPICMP - Ethernet + IPv4 + ICMP
@@ -48,7 +53,7 @@ func main() {
 	fmt.Println("1. EtherIPICMP - ICMP Echo Request")
 	fmt.Println("   用法: EtherIPICMP(目标MAC, 目标IP, ICMP类型, ICMP代码)")
 
-	data, err := goscapy.EtherIPICMP("ff:ff:ff:ff:ff:ff", "8.8.8.8", 8, 0)
+	data, err := builder.EtherIPICMP("ff:ff:ff:ff:ff:ff", "8.8.8.8", 8, 0)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -60,7 +65,7 @@ func main() {
 	fmt.Println("2. EtherIPTCP - TCP SYN 包")
 	fmt.Println("   用法: EtherIPTCP(源MAC, 目标MAC, 源IP, 目标IP, 源端口, 目标端口, 标志)")
 
-	data, err = goscapy.EtherIPTCP(
+	data, err = builder.EtherIPTCP(
 		"00:11:22:33:44:55", "00:aa:bb:cc:dd:ee",
 		"192.168.1.100", "10.0.0.1",
 		12345, 80,
@@ -77,7 +82,7 @@ func main() {
 	fmt.Println("3. EtherIPUDP - UDP 数据报")
 	fmt.Println("   用法: EtherIPUDP(源MAC, 目标MAC, 源IP, 目标IP, 源端口, 目标端口)")
 
-	data, err = goscapy.EtherIPUDP(
+	data, err = builder.EtherIPUDP(
 		"00:11:22:33:44:55", "00:aa:bb:cc:dd:ee",
 		"192.168.1.100", "8.8.8.8",
 		12345, 53,
@@ -93,7 +98,7 @@ func main() {
 	fmt.Println("4. EtherARP - ARP 请求")
 	fmt.Println("   用法: EtherARP(源MAC, 目标MAC, 发送方IP, 目标IP, 操作码)")
 
-	data, err = goscapy.EtherARP(
+	data, err = builder.EtherARP(
 		"00:11:22:33:44:55", "ff:ff:ff:ff:ff:ff",
 		"192.168.1.100", "192.168.1.1",
 		layers.ARPWhoHas,
@@ -109,7 +114,7 @@ func main() {
 	fmt.Println("5. EtherIP - Ethernet + IPv4 + 原始载荷")
 	fmt.Println("   用法: EtherIP(源MAC, 目标MAC, 源IP, 目标IP, 载荷)")
 
-	data, err = goscapy.EtherIP(
+	data, err = builder.EtherIP(
 		"00:11:22:33:44:55", "00:aa:bb:cc:dd:ee",
 		"192.168.1.100", "10.0.0.1",
 		[]byte("Hello, World!"),
@@ -125,7 +130,7 @@ func main() {
 	fmt.Println("6. IPICMP - L3 层 ICMP (无 Ethernet)")
 	fmt.Println("   用法: IPICMP(源IP, 目标IP, ICMP类型, ICMP代码)")
 
-	data, err = goscapy.IPICMP("192.168.1.100", "8.8.8.8", 8, 0)
+	data, err = builder.IPICMP("192.168.1.100", "8.8.8.8", 8, 0)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -137,7 +142,7 @@ func main() {
 	fmt.Println("7. IPTCP - L3 层 TCP")
 	fmt.Println("   用法: IPTCP(源IP, 目标IP, 源端口, 目标端口, 标志)")
 
-	data, err = goscapy.IPTCP("192.168.1.100", "10.0.0.1", 12345, 80, layers.TCPSyn)
+	data, err = builder.IPTCP("192.168.1.100", "10.0.0.1", 12345, 80, layers.TCPSyn)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -149,7 +154,7 @@ func main() {
 	fmt.Println("8. IPUDP - L3 层 UDP")
 	fmt.Println("   用法: IPUDP(源IP, 目标IP, 源端口, 目标端口)")
 
-	data, err = goscapy.IPUDP("192.168.1.100", "8.8.8.8", 12345, 53)
+	data, err = builder.IPUDP("192.168.1.100", "8.8.8.8", 12345, 53)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -161,7 +166,7 @@ func main() {
 	fmt.Println("9. IPv6ICMPv6Echo - IPv6 Ping6")
 	fmt.Println("   用法: IPv6ICMPv6Echo(源IPv6, 目标IPv6, ID, 序列号)")
 
-	data, err = goscapy.IPv6ICMPv6Echo("fe80::1", "fe80::2", 0x1234, 1)
+	data, err = builder.IPv6ICMPv6Echo("fe80::1", "fe80::2", 0x1234, 1)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -173,7 +178,7 @@ func main() {
 	fmt.Println("10. EtherDot1QIP - 带 VLAN 标签的 IP 包")
 	fmt.Println("    用法: EtherDot1QIP(源MAC, 目标MAC, 源IP, 目标IP, VLAN_ID)")
 
-	data, err = goscapy.EtherDot1QIP(
+	data, err = builder.EtherDot1QIP(
 		"00:11:22:33:44:55", "00:aa:bb:cc:dd:ee",
 		"192.168.100.10", "192.168.100.20",
 		100,
@@ -190,7 +195,7 @@ func main() {
 	fmt.Println("    用法: EtherIPUDPVXLAN(源MAC, 目标MAC, 源IP, 目标IP, VNI, 内层载荷)")
 
 	innerPayload := []byte{0x00, 0x01, 0x02, 0x03}
-	data, err = goscapy.EtherIPUDPVXLAN(
+	data, err = builder.EtherIPUDPVXLAN(
 		"00:11:22:33:44:55", "00:aa:bb:cc:dd:ee",
 		"10.0.0.1", "10.0.0.2",
 		10001,
@@ -207,7 +212,7 @@ func main() {
 	fmt.Println("12. EtherIPGRE - GRE 隧道包")
 	fmt.Println("    用法: EtherIPGRE(源MAC, 目标MAC, 源IP, 目标IP, 协议类型, Key, 内层载荷)")
 
-	data, err = goscapy.EtherIPGRE(
+	data, err = builder.EtherIPGRE(
 		"00:11:22:33:44:55", "00:aa:bb:cc:dd:ee",
 		"10.0.0.1", "10.0.0.2",
 		gre.ProtoIP, 0xABCD,
@@ -224,7 +229,7 @@ func main() {
 	fmt.Println("13. EtherIPUDPDNS - DNS 查询包")
 	fmt.Println("    用法: EtherIPUDPDNS(源MAC, 目标MAC, 源IP, 目标IP, DNS端口, 查询问题)")
 
-	data, err = goscapy.EtherIPUDPDNS(
+	data, err = builder.EtherIPUDPDNS(
 		"00:11:22:33:44:55", "00:aa:bb:cc:dd:ee",
 		"192.168.1.100", "8.8.8.8", 53,
 		[]dns.DNSQuestion{
@@ -242,7 +247,7 @@ func main() {
 	fmt.Println("14. EtherIPUDPDHCP - DHCP Discover 包")
 	fmt.Println("    用法: EtherIPUDPDHCP(源MAC, 目标MAC, 事务ID, 消息类型)")
 
-	data, err = goscapy.EtherIPUDPDHCP(
+	data, err = builder.EtherIPUDPDHCP(
 		"00:11:22:33:44:55", "ff:ff:ff:ff:ff:ff",
 		0x12345678,
 		dhcp.DHCPDISCOVER,
@@ -257,18 +262,38 @@ func main() {
 	// -----------------------------------------------------------------------
 	fmt.Println("--- Shortcut vs Builder 对比 ---")
 	fmt.Println()
-	fmt.Println("Shortcut 一行代码:")
-	fmt.Println("  goscapy.EtherIPICMP(\"ff:ff:ff:ff:ff:ff\", \"8.8.8.8\", 8, 0)")
+	fmt.Println("Shortcut 一行代码 (pkg/goscapy，导入别名 builder):")
+	fmt.Println("  builder.EtherIPICMP(\"ff:ff:ff:ff:ff:ff\", \"8.8.8.8\", 8, 0)")
 	fmt.Println()
-	fmt.Println("Builder API 等价写法:")
-	fmt.Println("  goscapy.NewEthernet().")
-	fmt.Println("    SrcMAC(\"00:00:00:00:00:00\").DstMAC(\"ff:ff:ff:ff:ff:ff\").")
-	fmt.Println("    Over(goscapy.NewIP().SrcIP(\"0.0.0.0\").DstIP(\"8.8.8.8\")).")
-	fmt.Println("    Over(goscapy.NewICMP().Type(8).Code(0)).")
-	fmt.Println("    Build()")
+	fmt.Println("Builder API 等价写法 (根包 goscapy):")
+	fmt.Println("  pkt := goscapy.New(")
+	fmt.Println("      goscapy.Ethernet(\"00:00:00:00:00:00\", \"ff:ff:ff:ff:ff:ff\"),")
+	fmt.Println("      goscapy.IP(\"0.0.0.0\", \"8.8.8.8\"),")
+	fmt.Println("      goscapy.ICMP(8, 0),")
+	fmt.Println("  )")
+	fmt.Println("  data, err := pkt.Build()")
+	fmt.Println()
+	fmt.Println("两种写法实际输出的字节:")
+	shortcutICMP, err := builder.EtherIPICMP("ff:ff:ff:ff:ff:ff", "8.8.8.8", 8, 0)
+	if err != nil {
+		log.Fatal(err)
+	}
+	builderPkt := goscapy.New(
+		goscapy.Ethernet("00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff"),
+		goscapy.IP("0.0.0.0", "8.8.8.8"),
+		goscapy.ICMP(8, 0),
+	)
+	builderICMP, err := builderPkt.Build()
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("  Shortcut: %d 字节\n", len(shortcutICMP))
+	fmt.Printf("  Builder:  %d 字节\n", len(builderICMP))
+	fmt.Printf("  内容一致: %v\n", bytes.Equal(shortcutICMP, builderICMP))
 	fmt.Println()
 	fmt.Println("Builder API 的优势:")
 	fmt.Println("  - 可以设置所有字段（TTL、ID、Window 等）")
 	fmt.Println("  - 可以获取 Packet 对象用于发送")
 	fmt.Println("  - 支持非标准协议组合")
+	fmt.Println("  - 根包 goscapy 覆盖常用协议，更多协议在 pkg/goscapy")
 }

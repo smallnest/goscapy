@@ -246,6 +246,30 @@ func TestBuilderTCPFieldSetters(t *testing.T) {
 	}
 }
 
+func TestBuilderTCPOptions(t *testing.T) {
+	got, err := NewIP().
+		SrcIP("192.0.2.1").
+		DstIP("192.0.2.2").
+		Over(NewTCP().
+			SrcPort(12345).
+			DstPort(80).
+			Flags(layers.TCPSyn).
+			Options(layers.TCPOptMSSVal(1460), layers.TCPOptNOPVal())).
+		Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const tcpStart = 20
+	if got[tcpStart+12] != 7<<4 {
+		t.Fatalf("data offset = %#x, want %#x", got[tcpStart+12], 7<<4)
+	}
+	wantOptions := []byte{0x02, 0x04, 0x05, 0xb4, 0x01, 0x00, 0x00, 0x00}
+	if !bytes.Equal(got[tcpStart+20:], wantOptions) {
+		t.Fatalf("options = %x, want %x", got[tcpStart+20:], wantOptions)
+	}
+}
+
 func TestBuilderUDPFieldSetters(t *testing.T) {
 	udp := NewUDP().SrcPort(12345).DstPort(53)
 
@@ -740,7 +764,7 @@ func TestBuilderGREFieldSetters(t *testing.T) {
 func TestBuilderIPv6ICMPv6Echo(t *testing.T) {
 	got, err := NewIPv6().SrcIP("fe80::1").DstIP("fe80::2").NH(58).
 		Over(NewICMPv6().Type(128).Code(0)).
-		Over(&rawBuilder{layers.NewICMPv6Echo(0x1234, 1)}).
+		Over(layers.NewICMPv6Echo(0x1234, 1)).
 		Build()
 	if err != nil {
 		t.Fatal(err)
@@ -809,7 +833,7 @@ func TestBuilderEthernetIPGRE(t *testing.T) {
 		SrcMAC("00:11:22:33:44:55").DstMAC("ff:ff:ff:ff:ff:ff").
 		Over(NewIP().SrcIP("10.0.0.1").DstIP("10.0.0.2")).
 		Over(NewGRE().ProtocolType(0x0800).Key(100)).
-		Over(&rawBuilder{layers.NewRawWith(innerIP)}).
+		Over(layers.NewRawWith(innerIP)).
 		Build()
 	if err != nil {
 		t.Fatal(err)
@@ -847,7 +871,7 @@ func TestBuilderEthernetIPUDPVXLAN(t *testing.T) {
 		Over(NewIP().SrcIP("10.0.0.1").DstIP("10.0.0.2")).
 		Over(NewUDP().SrcPort(4789).DstPort(4789)).
 		Over(NewVXLAN().VNI(5000)).
-		Over(&rawBuilder{layers.NewRawWith(innerEth)}).
+		Over(layers.NewRawWith(innerEth)).
 		Build()
 	if err != nil {
 		t.Fatal(err)

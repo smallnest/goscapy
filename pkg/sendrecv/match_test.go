@@ -19,6 +19,26 @@ func buildICMPPacket(dst string, id, seq uint16) *packet.Packet {
 	return ip.Over(icmp)
 }
 
+func buildICMPv6Packet(src, dst string, id, seq uint16) *packet.Packet {
+	ipv6 := layers.NewIPv6()
+	_ = ipv6.Set("src", net.ParseIP(src))
+	_ = ipv6.Set("dst", net.ParseIP(dst))
+	base := layers.NewICMPv6()
+	_ = base.Set("type", layers.ICMPv6EchoRequest)
+	echo := layers.NewICMPv6Echo(id, seq)
+	return packet.NewFrom(ipv6, base, echo)
+}
+
+func buildICMPv6ReplyPacket(src, dst string, id, seq uint16) *packet.Packet {
+	ipv6 := layers.NewIPv6()
+	_ = ipv6.Set("src", net.ParseIP(src))
+	_ = ipv6.Set("dst", net.ParseIP(dst))
+	base := layers.NewICMPv6()
+	_ = base.Set("type", layers.ICMPv6EchoReply)
+	echo := layers.NewICMPv6EchoReply(id, seq)
+	return packet.NewFrom(ipv6, base, echo)
+}
+
 // Helper: build an IP/TCP packet with the given addresses, ports, seq, and flags.
 func buildTCPPacket(src, dst string, sport, dport uint16, seq uint32, flags uint8) *packet.Packet {
 	ip := layers.NewIP()
@@ -97,6 +117,46 @@ func TestDefaultMatchICMPWrongSrc(t *testing.T) {
 	}
 }
 
+func TestDefaultMatchStringAddresses(t *testing.T) {
+	sentIP := layers.NewIP()
+	_ = sentIP.Set("src", "10.0.0.1")
+	_ = sentIP.Set("dst", "8.8.8.8")
+	sent := sentIP.Over(layers.NewICMPEcho(0x1234, 1))
+
+	replyIP := layers.NewIP()
+	_ = replyIP.Set("src", "8.8.8.8")
+	replyICMP := layers.NewICMP()
+	_ = replyICMP.Set("type", uint8(0))
+	_ = replyICMP.Set("id", uint16(0x1234))
+	reply := packet.NewFrom(replyIP, replyICMP)
+
+	if !DefaultMatch(sent)(sent, reply) {
+		t.Fatal("expected match for ICMP reply with string IP addresses")
+	}
+	_ = replyIP.Set("src", "1.1.1.1")
+	if DefaultMatch(sent)(sent, reply) {
+		t.Fatal("expected no match for ICMP reply from wrong string IP address")
+	}
+
+	sentARPLayer := layers.NewARP()
+	_ = sentARPLayer.Set("op", layers.ARPWhoHas)
+	_ = sentARPLayer.Set("psrc", "10.0.0.1")
+	_ = sentARPLayer.Set("pdst", "10.0.0.2")
+	sentARP := packet.NewFrom(sentARPLayer)
+	replyARPLayer := layers.NewARP()
+	_ = replyARPLayer.Set("op", layers.ARPIsAt)
+	_ = replyARPLayer.Set("psrc", "10.0.0.3")
+	_ = replyARPLayer.Set("pdst", "10.0.0.1")
+	replyARP := packet.NewFrom(replyARPLayer)
+	if DefaultMatch(sentARP)(sentARP, replyARP) {
+		t.Fatal("expected no ARP match with wrong string IP address")
+	}
+	_ = replyARPLayer.Set("psrc", "10.0.0.2")
+	if !DefaultMatch(sentARP)(sentARP, replyARP) {
+		t.Fatal("expected ARP match with string IP addresses")
+	}
+}
+
 func TestDefaultMatchICMPNotEchoReply(t *testing.T) {
 	sent := buildICMPPacket("8.8.8.8", 0x1234, 1)
 	replyIP := layers.NewIP()
@@ -134,14 +194,24 @@ func TestDefaultMatchTCPWrongAck(t *testing.T) {
 	}
 }
 
-func TestDefaultMatchTCPNoSynAck(t *testing.T) {
+func TestDefaultMatchTCPNonResponseFlags(t *testing.T) {
 	sent := buildTCPPacket("10.0.0.1", "10.0.0.2", 12345, 80, 1000, 0x02)
-	reply := buildTCPPacket("10.0.0.2", "10.0.0.1", 80, 12345, 5000, 0x04) // RST, not SYN-ACK
+	reply := buildTCPPacket("10.0.0.2", "10.0.0.1", 80, 12345, 5000, 0x10) // ACK only
 	_ = reply.GetLayer("TCP").Set("ack", uint32(1001))
 
 	match := DefaultMatch(sent)
 	if match(sent, reply) {
-		t.Fatal("expected no match for non-SYN-ACK TCP response")
+		t.Fatal("expected no match for non-response TCP flags")
+	}
+}
+
+func TestDefaultMatchTCPRst(t *testing.T) {
+	sent := buildTCPPacket("10.0.0.1", "10.0.0.2", 12345, 80, 1000, 0x02)
+	reply := buildTCPPacket("10.0.0.2", "10.0.0.1", 80, 12345, 0, 0x04) // RST
+
+	match := DefaultMatch(sent)
+	if !match(sent, reply) {
+		t.Fatal("expected match for TCP RST response to SYN")
 	}
 }
 
@@ -234,6 +304,17 @@ func buildDHCPPacket(op uint8, xid uint32) *packet.Packet {
 	return packet.NewFrom(dhcpLayer)
 }
 
+func buildDHCPWirePacket(op uint8, xid uint32, src, dst string, sport, dport uint16) *packet.Packet {
+	ip := layers.NewIP()
+	_ = ip.Set("src", net.ParseIP(src))
+	_ = ip.Set("dst", net.ParseIP(dst))
+	udp := layers.NewUDPWith(sport, dport)
+	dhcpLayer := dhcp.NewDHCP()
+	_ = dhcpLayer.Set("op", op)
+	_ = dhcpLayer.Set("xid", xid)
+	return packet.NewFrom(ip, udp, dhcpLayer)
+}
+
 func TestDefaultMatchDHCPMatch(t *testing.T) {
 	sent := buildDHCPPacket(1, 0xDEADBEEF)  // BOOTREQUEST
 	reply := buildDHCPPacket(2, 0xDEADBEEF) // BOOTREPLY, same xid
@@ -261,6 +342,15 @@ func TestDefaultMatchDHCPWrongOp(t *testing.T) {
 	match := DefaultMatch(sent)
 	if match(sent, reply) {
 		t.Fatal("expected no match for BOOTREQUEST as reply to BOOTREQUEST")
+	}
+}
+
+func TestDefaultMatchDHCPBroadcast(t *testing.T) {
+	sent := buildDHCPWirePacket(1, 0xDEADBEEF, "0.0.0.0", "255.255.255.255", 68, 67)
+	reply := buildDHCPWirePacket(2, 0xDEADBEEF, "192.168.1.1", "255.255.255.255", 67, 68)
+
+	if !DefaultMatch(sent)(sent, reply) {
+		t.Fatal("expected DHCP broadcast reply to match by transaction ID")
 	}
 }
 
@@ -293,5 +383,39 @@ func TestDefaultMatchICMPTimeExceeded(t *testing.T) {
 	match := DefaultMatch(sent)
 	if !match(sent, reply) {
 		t.Fatal("expected match for ICMP Time Exceeded as response to Echo Request")
+	}
+}
+
+// ---- ICMPv6 tests ----
+
+func TestDefaultMatchICMPv6Match(t *testing.T) {
+	sent := buildICMPv6Packet("2001:db8::1", "2001:db8::2", 0x1234, 7)
+	reply := buildICMPv6ReplyPacket("2001:db8::2", "2001:db8::1", 0x1234, 7)
+
+	if !DefaultMatch(sent)(sent, reply) {
+		t.Fatal("expected match for correct ICMPv6 Echo Reply")
+	}
+}
+
+func TestDefaultMatchICMPv6WrongSource(t *testing.T) {
+	sent := buildICMPv6Packet("2001:db8::1", "2001:db8::2", 0x1234, 7)
+	reply := buildICMPv6ReplyPacket("2001:db8::3", "2001:db8::1", 0x1234, 7)
+
+	if DefaultMatch(sent)(sent, reply) {
+		t.Fatal("expected no match for ICMPv6 reply from wrong source")
+	}
+}
+
+func TestDefaultMatchICMPv6WrongEcho(t *testing.T) {
+	sent := buildICMPv6Packet("2001:db8::1", "2001:db8::2", 0x1234, 7)
+
+	wrongID := buildICMPv6ReplyPacket("2001:db8::2", "2001:db8::1", 0x5678, 7)
+	if DefaultMatch(sent)(sent, wrongID) {
+		t.Fatal("expected no match for ICMPv6 reply with wrong id")
+	}
+
+	wrongSeq := buildICMPv6ReplyPacket("2001:db8::2", "2001:db8::1", 0x1234, 8)
+	if DefaultMatch(sent)(sent, wrongSeq) {
+		t.Fatal("expected no match for ICMPv6 reply with wrong seq")
 	}
 }

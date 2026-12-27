@@ -8,8 +8,9 @@
 //   - 过滤器与嗅探的配合使用
 //
 // 运行方式: sudo go run main.go [接口名]
-// 注意: 编译 BPF 过滤器需要系统上安装 tcpdump。
-//       macOS 上需要 root 权限才能编译过滤器。
+// 注意: 常见过滤表达式由内置纯 Go 汇编器直接编译，无需 tcpdump 或 root。
+//       内置汇编器不支持的表达式会回退到 tcpdump（可能需要安装 tcpdump，
+//       macOS 上还可能要求 root 权限）。
 
 package main
 
@@ -31,13 +32,16 @@ func main() {
 	// BPF (Berkeley Packet Filter) 是内核级别的包过滤机制。
 	// goscapy 使用 tcpdump 的过滤语法，通过 CompileFilter() 编译为
 	// 原始的 BPF 指令，然后传给接收器在内核层面过滤。
+	// CompileFilter() 会先尝试内置的纯 Go 汇编器，覆盖常见表达式；
+	// 只有它不支持的表达式才回退到 tcpdump。
 	//
 	// 优点:
 	//   - 内核层面过滤，性能极高
 	//   - 不需要的包不会从内核拷贝到用户空间
 	//   - 类 tcpdump 语法，易于使用
 
-	// 可选指定接口，macOS 上需要指定接口或以 root 运行
+	// 可选指定接口：指定时通过 tcpdump -i <iface> 编译表达式；
+	// 不指定时 CompileFilter 优先使用内置汇编器。
 	iface := ""
 	if len(os.Args) > 1 {
 		iface = os.Args[1]
@@ -74,17 +78,17 @@ func main() {
 		compileOK = true
 		fmt.Printf("  过滤器 %q: %d 条 BPF 指令\n", f, len(insns))
 		for i, ins := range insns {
-			fmt.Printf("    [%d] code=0x%04x jt=%d jf=%d k=0x%08x\n",
-				i, ins.Code, ins.Jt, ins.Jf, ins.K)
+			fmt.Printf("    [%d] op=0x%04x jt=%d jf=%d k=0x%08x\n",
+				i, ins.Op, ins.Jt, ins.Jf, ins.K)
 		}
 		fmt.Println()
 	}
 
 	if !compileOK {
 		fmt.Println("  ⚠️  所有过滤器编译失败。可能原因:")
-		fmt.Println("     - macOS: 需要 root 权限 (sudo) 或指定接口 (如 en0)")
-		fmt.Println("     - Linux: 需要 root 权限或 CAP_NET_RAW 能力")
-		fmt.Println("     - 系统未安装 tcpdump")
+		fmt.Println("     - 指定了接口，但系统未安装 tcpdump 或没有执行权限")
+		fmt.Println("     - 表达式超出内置汇编器支持范围，且回退 tcpdump 失败")
+		fmt.Println("     - macOS 上回退 tcpdump 时需要 root 权限 (sudo)")
 		fmt.Println()
 	}
 
@@ -113,7 +117,7 @@ func main() {
 		}
 		fmt.Println("  预编译 'tcp port 80' 成功，可传给 SniffConfig.Instructions")
 	} else {
-		fmt.Println("  预编译 'tcp port 80' 失败 (需要 root 权限)")
+		fmt.Println("  预编译 'tcp port 80' 失败")
 	}
 	fmt.Println()
 
@@ -168,6 +172,9 @@ func main() {
 	fmt.Println("  \"not port 22 and not port 53\"")
 	fmt.Println("  \"tcp[tcpflags] & tcp-syn != 0\"    - SYN 包")
 	fmt.Println("  \"greater 1000\"                      - 大于 1000 字节")
+	fmt.Println()
+	fmt.Println("说明: 常见协议/地址/端口/布尔组合由内置汇编器直接支持；")
+	fmt.Println("      更复杂的 tcpdump 表达式（如 net、tcp[tcpflags]）需要 tcpdump。")
 	fmt.Println()
 	fmt.Println("下一步: 运行 16-shortcuts 示例，学习所有 Shortcut 函数")
 }

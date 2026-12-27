@@ -15,15 +15,15 @@
 package main
 
 import (
-	"errors"
+	"context"
 	"flag"
 	"fmt"
 	"net"
 	"os"
 	"time"
 
+	"github.com/smallnest/goscapy"
 	"github.com/smallnest/goscapy/pkg/layers"
-	"github.com/smallnest/goscapy/pkg/packet"
 	"github.com/smallnest/goscapy/pkg/sendrecv"
 )
 
@@ -69,26 +69,27 @@ func main() {
 	fmt.Printf("序列化后: %d 字节 (已 4 字节对齐): %x\n\n", len(serialized), serialized)
 
 	// 构造 SYN 包
-	ip := layers.NewIP()
-	_ = ip.Set("src", srcIP.String())
-	_ = ip.Set("dst", *dst)
-	_ = ip.Set("proto", layers.IPProtoTCP)
-
-	tcp := layers.NewTCPWith(54321, uint16(*port), layers.TCPSyn)
-	_ = tcp.Set("seq", uint32(1000))
-	_ = tcp.Set("win", uint16(65535))
-	_ = tcp.Set("options", opts)
-
-	pkt := packet.NewFrom(ip, tcp)
+	pkt := goscapy.New(
+		goscapy.IP(srcIP.String(), *dst),
+		goscapy.TCP(54321, uint16(*port)).
+			Flags(layers.TCPSyn).
+			Seq(1000).
+			Window(65535).
+			Options(opts...),
+	)
 
 	fmt.Println("发送 SYN (带选项)...")
-	_, reply, err := sendrecv.SendRecv1(pkt, ifaceVal, *timeout)
+	reply, err := sendrecv.SendRecvConfig{
+		Interface: ifaceVal,
+		Timeout:   *timeout,
+		Match:     sendrecv.DefaultMatch(pkt),
+	}.FirstResponse(context.Background(), pkt)
 	if err != nil {
-		if errors.Is(err, sendrecv.ErrTimeout) {
-			fmt.Fprintln(os.Stderr, "超时: 未收到 SYN-ACK 回复")
-			os.Exit(1)
-		}
 		fmt.Fprintf(os.Stderr, "错误: %v\n", err)
+		os.Exit(1)
+	}
+	if reply == nil {
+		fmt.Fprintln(os.Stderr, "超时: 未收到 SYN-ACK 回复")
 		os.Exit(1)
 	}
 
@@ -96,29 +97,25 @@ func main() {
 	fmt.Println()
 
 	// 解析回复中的 TCP 选项
-	tcpLayer := reply.GetLayer("TCP")
-	if tcpLayer == nil {
+	flags, ok := goscapy.Field[uint8](reply, "TCP", "flags")
+	if !ok {
 		fmt.Fprintln(os.Stderr, "回复中未找到 TCP 层")
 		os.Exit(1)
 	}
 
-	flagsVal, _ := tcpLayer.Get("flags")
-	if flags, ok := flagsVal.(uint8); ok {
-		fmt.Printf("TCP Flags: 0x%02x", flags)
-		if flags&layers.TCPSyn != 0 {
-			fmt.Print(" SYN")
-		}
-		if flags&layers.TCPAck != 0 {
-			fmt.Print(" ACK")
-		}
-		if flags&layers.TCPRst != 0 {
-			fmt.Print(" RST")
-		}
-		fmt.Println()
+	fmt.Printf("TCP Flags: 0x%02x", flags)
+	if flags&layers.TCPSyn != 0 {
+		fmt.Print(" SYN")
 	}
+	if flags&layers.TCPAck != 0 {
+		fmt.Print(" ACK")
+	}
+	if flags&layers.TCPRst != 0 {
+		fmt.Print(" RST")
+	}
+	fmt.Println()
 
-	optsVal, _ := tcpLayer.Get("options")
-	if replyOpts, ok := optsVal.([]layers.TCPOption); ok && len(replyOpts) > 0 {
+	if replyOpts, ok := goscapy.Field[[]layers.TCPOption](reply, "TCP", "options"); ok && len(replyOpts) > 0 {
 		fmt.Printf("\n回复中的 TCP 选项 (%d 个):\n", len(replyOpts))
 		for _, opt := range replyOpts {
 			printOption(opt)

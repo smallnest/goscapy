@@ -17,6 +17,7 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"flag"
 	"fmt"
 	"net"
@@ -25,7 +26,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/smallnest/goscapy/pkg/goscapy"
+	"github.com/smallnest/goscapy"
+	builder "github.com/smallnest/goscapy/pkg/goscapy"
 	"github.com/smallnest/goscapy/pkg/layers"
 	"github.com/smallnest/goscapy/pkg/sendrecv"
 )
@@ -94,42 +96,34 @@ func main() {
 }
 
 func arpProbe(iface, srcMAC, srcIP, targetIP string) string {
-	pkt := goscapy.NewEthernet().
-		DstMAC("ff:ff:ff:ff:ff:ff").
-		SrcMAC(srcMAC).
-		Type(layers.EtherTypeARP).
-		Over(goscapy.NewARP().
+	pkt := goscapy.New(
+		goscapy.Ethernet(srcMAC, "ff:ff:ff:ff:ff:ff"),
+		builder.NewARP().
 			Op(layers.ARPWhoHas).
 			SrcMAC(srcMAC).
 			DstMAC("00:00:00:00:00:00").
 			SrcIP(srcIP).
-			DstIP(targetIP)).
-		Packet()
+			DstIP(targetIP),
+	)
 
-	_, reply, err := sendrecv.Srp1(pkt, iface, 1500*time.Millisecond, nil)
+	reply, err := sendrecv.SendRecvConfig{
+		Interface: iface,
+		Timeout:   1500 * time.Millisecond,
+		L2:        true,
+		Match:     sendrecv.DefaultMatch(pkt),
+	}.FirstResponse(context.Background(), pkt)
 	if err != nil || reply == nil {
 		return ""
 	}
 
-	arpLayer := reply.GetLayer("ARP")
-	if arpLayer == nil {
-		return ""
-	}
-
-	hwSrc, _ := arpLayer.Get("hwsrc")
-	if hwSrc == nil {
-		return ""
-	}
-
-	macVal, ok := hwSrc.(net.HardwareAddr)
+	mac, ok := goscapy.Field[net.HardwareAddr](reply, "ARP", "hwsrc")
 	if !ok {
 		return ""
 	}
-	mac := macVal.String()
-	if mac == "00:00:00:00:00:00" {
+	if mac.String() == "00:00:00:00:00:00" {
 		return ""
 	}
-	return mac
+	return mac.String()
 }
 
 func cidrToIPs(cidr string) []string {

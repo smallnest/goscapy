@@ -29,13 +29,14 @@
           <table>
             <thead><tr><th>包</th><th>导入路径</th><th>说明</th></tr></thead>
             <tbody>
-              <tr><td><code>goscapy</code></td><td><code>pkg/goscapy</code></td><td>Builder API 和快捷函数 — 主入口</td></tr>
+              <tr><td><code>goscapy</code></td><td><code>github.com/smallnest/goscapy</code></td><td>常用协议推荐入口：<code>New</code>、<code>Field</code>、<code>Parse</code>、<code>ParseAs</code></td></tr>
+              <tr><td><code>goscapy</code>（构建器）</td><td><code>pkg/goscapy</code></td><td>完整协议构建器和快捷函数</td></tr>
               <tr><td><code>packet</code></td><td><code>pkg/packet</code></td><td>核心 Packet/Layer 类型、Build、Dissect、字段绑定、协议注册、Show/Summary 内省</td></tr>
               <tr><td><code>layers</code></td><td><code>pkg/layers</code></td><td>协议层定义（Ethernet、ARP、IP、TCP、UDP、ICMP、IPv6、NDP、Dot1Q、VXLAN、GRE、DNS、DHCP 等 40+ 协议）</td></tr>
               <tr><td><code>contrib</code></td><td><code>pkg/contrib</code></td><td>按需加载模块系统 — 导入协议包后调用 <code>contrib.Load()</code> 即可注册</td></tr>
               <tr><td><code>fields</code></td><td><code>pkg/fields</code></td><td>字段类型系统 — 序列化、反序列化、TLV 选项</td></tr>
-              <tr><td><code>sendrecv</code></td><td><code>pkg/sendrecv</code></td><td>原始套接字发送/接收（Send、Sendp、Recv、SendRecv、BatchConn、UringConn、PacketMMAP）</td></tr>
-              <tr><td><code>sniff</code></td><td><code>pkg/sniff</code></td><td>数据包嗅探，支持 BPF 过滤器</td></tr>
+              <tr><td><code>sendrecv</code></td><td><code>pkg/sendrecv</code></td><td>配置式收发、单向发送、响应匹配、批量 I/O 和平台优化</td></tr>
+              <tr><td><code>sniff</code></td><td><code>pkg/sniff</code></td><td>实时/离线数据包迭代、回调、通道和 BPF 过滤</td></tr>
               <tr><td><code>pcap</code></td><td><code>pkg/pcap</code></td><td>PCAP/pcapng 文件读写（纯 Go 实现，无 libpcap 依赖）</td></tr>
               <tr><td><code>reassembly</code></td><td><code>pkg/reassembly</code></td><td>IP 分片重组 — 按 (src, dst, id, proto) 聚合分片</td></tr>
               <tr><td><code>tcpstream</code></td><td><code>pkg/tcpstream</code></td><td>TCP 流重组 — 跟踪会话、按序重组、处理重叠与重传</td></tr>
@@ -50,7 +51,7 @@
         </div>
         <div class="tip">
           <div class="admonition-title">💡 提示</div>
-          大多数用户只需要 <code>goscapy</code>（构建器 + 快捷函数）和 <code>packet</code>（解析 + 发送）。其他包按需导入。
+          常用组包、解析和字段读取从根包开始即可：<code>goscapy.New</code>、<code>Field</code>、<code>Parse</code>、<code>ParseAs</code>。根包也提供 IPv4、IPv6、ICMP 和 ICMPv6 辅助函数。需要完整构建器时导入 <code>pkg/goscapy</code>，收发和抓包再按需导入对应包。
         </div>
       </div>
 
@@ -60,14 +61,17 @@
           <div class="section-dot sage"></div>
           <h3>Builder API 参考</h3>
         </div>
-        <p>每个协议都有一个 Builder，提供流畅的 setter 方法。使用 <code>.Over()</code> 串联各层，最后调用 <code>.Build()</code> 完成构建。</p>
+        <p>
+          常用协议可直接使用根包 <code>goscapy.New</code> 和辅助函数。完整构建器位于 <code>pkg/goscapy</code>（下面示例中别名为 <code>builder</code>）。
+          使用 <code>.Over()</code> 串联各层，最后在返回的包构建器上调用 <code>.Build()</code>。
+        </p>
         <div class="code-block">
           <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
           <div class="code-body">
-<pre>raw, err := goscapy.<span class="fn">NewEthernet</span>().
+<pre>raw, err := builder.<span class="fn">NewEthernet</span>().
     <span class="fn">SrcMAC</span>(<span class="str">"..."</span>).<span class="fn">DstMAC</span>(<span class="str">"..."</span>).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewIP</span>().<span class="fn">SrcIP</span>(<span class="str">"..."</span>).<span class="fn">DstIP</span>(<span class="str">"..."</span>)).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewTCP</span>().<span class="fn">SrcPort</span>(<span class="num">80</span>).<span class="fn">DstPort</span>(<span class="num">8080</span>)).
+    <span class="fn">Over</span>(builder.<span class="fn">NewIP</span>().<span class="fn">SrcIP</span>(<span class="str">"..."</span>).<span class="fn">DstIP</span>(<span class="str">"..."</span>)).
+    <span class="fn">Over</span>(builder.<span class="fn">NewTCP</span>().<span class="fn">SrcPort</span>(<span class="num">80</span>).<span class="fn">DstPort</span>(<span class="num">8080</span>)).
     <span class="fn">Build</span>()</pre>
           </div>
         </div>
@@ -87,6 +91,7 @@
           <tr><td><code>TTL(ttl)</code></td><td><code>uint8</code></td><td>生存时间（默认 64）</td></tr>
           <tr><td><code>Proto(p)</code></td><td><code>uint8</code></td><td>协议号（由绑定自动设置）</td></tr>
           <tr><td><code>ID(id)</code></td><td><code>uint16</code></td><td>标识字段</td></tr>
+          <tr><td><code>Frag(f)</code></td><td><code>uint16</code></td><td>分片标志和偏移</td></tr>
           <tr><td><code>Over(upper)</code></td><td><code>LayerBuilder</code></td><td>叠加上层协议</td></tr>
         </tbody></table></div>
 
@@ -98,6 +103,7 @@
           <tr><td><code>Seq(s)</code></td><td><code>uint32</code></td><td>序列号</td></tr>
           <tr><td><code>Ack(a)</code></td><td><code>uint32</code></td><td>确认号</td></tr>
           <tr><td><code>Window(w)</code></td><td><code>uint16</code></td><td>窗口大小</td></tr>
+          <tr><td><code>Options(opts...)</code></td><td><code>...layers.TCPOption</code></td><td>TCP 选项，自动补齐到 4 字节边界</td></tr>
           <tr><td><code>Over(upper)</code></td><td><code>LayerBuilder</code></td><td>叠加上层协议</td></tr>
         </tbody></table></div>
 
@@ -238,18 +244,18 @@
           <div class="section-dot amber"></div>
           <h3>层间绑定</h3>
         </div>
-        <p>使用 <code>.Over()</code> 串联各层时，goscapy 会自动推断相邻层之间的字段。例如，将 IP 叠加到以太网上会自动设置 <code>EtherType = 0x0800</code>。</p>
+        <p>使用 <code>goscapy.New</code> 组合各层或使用 <code>.Over()</code> 串联构建器时，goscapy 会自动推断相邻层之间的字段。例如，将 IP 叠加到以太网上会自动设置 <code>EtherType = 0x0800</code>。</p>
         <div class="code-block">
           <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
           <div class="code-body">
 <pre><span class="cmt">// EtherType 自动设置为 0x0800（IPv4）</span>
 <span class="cmt">// IP.Proto 自动设置为 1（ICMP）</span>
-raw, _ := goscapy.<span class="fn">NewEthernet</span>().
-    <span class="fn">SrcMAC</span>(<span class="str">"aa:bb:cc:dd:ee:ff"</span>).
-    <span class="fn">DstMAC</span>(<span class="str">"ff:ff:ff:ff:ff:ff"</span>).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewIP</span>().<span class="fn">SrcIP</span>(<span class="str">"192.168.1.1"</span>).<span class="fn">DstIP</span>(<span class="str">"8.8.8.8"</span>)).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewICMP</span>().<span class="fn">Type</span>(<span class="num">8</span>).<span class="fn">Code</span>(<span class="num">0</span>)).
-    <span class="fn">Build</span>()</pre>
+pkt := goscapy.<span class="fn">New</span>(
+    goscapy.<span class="fn">Ethernet</span>(<span class="str">"aa:bb:cc:dd:ee:ff"</span>, <span class="str">"ff:ff:ff:ff:ff:ff"</span>),
+    goscapy.<span class="fn">IP</span>(<span class="str">"192.168.1.1"</span>, <span class="str">"8.8.8.8"</span>),
+    goscapy.<span class="fn">ICMP</span>(<span class="num">8</span>, <span class="num">0</span>),
+)
+raw, _ := pkt.<span class="fn">Build</span>()</pre>
           </div>
         </div>
         <div class="note">
@@ -314,7 +320,7 @@ packet.<span class="fn">RegisterTunnelPayload</span>(<span class="str">"VXLAN"</
           <div class="section-dot violet"></div>
           <h3>自动校验和</h3>
         </div>
-        <p>IP、TCP、UDP、ICMP、ICMPv6 和 IPv6 的校验和在 <code>.Build()</code> 期间通过构建钩子自动计算。</p>
+        <p>IP、TCP、UDP、ICMP、ICMPv6 和 IPv6 的校验和及派生字段在 <code>.Build()</code> 期间通过构建钩子自动计算。</p>
         <div class="table-wrapper"><table><thead><tr><th>协议</th><th>自动计算的字段</th></tr></thead><tbody>
           <tr><td>IP</td><td>总长度、头部校验和</td></tr>
           <tr><td>TCP</td><td>校验和（含伪头部）</td></tr>
@@ -468,7 +474,7 @@ contrib.<span class="fn">Loaded</span>()            <span class="cmt">// 所有�
           <div class="section-dot terracotta"></div>
           <h3>解析器管线</h3>
         </div>
-        <p><code>Dissect</code> 函数通过以下步骤将原始字节解析为分层 Packet：</p>
+        <p><code>goscapy.Parse</code> 解析以太网帧，<code>goscapy.ParseAs</code> 可从其他已注册协议开始解析：</p>
         <ol>
           <li>调用起始函数识别第一个协议</li>
           <li>运行协议的解析器提取字段并确定头部大小</li>
@@ -480,16 +486,17 @@ contrib.<span class="fn">Loaded</span>()            <span class="cmt">// 所有�
         <div class="code-block">
           <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
           <div class="code-body">
-<pre><span class="cmt">// 从 Ethernet 开始解析</span>
-pkt, err := packet.<span class="fn">Dissect</span>(raw, packet.DissectEthernet)
+<pre><span class="cmt">// 解析以太网帧</span>
+pkt, err := goscapy.<span class="fn">Parse</span>(raw)
 
 <span class="cmt">// 或直接从 IP 开始</span>
-pkt, err := packet.<span class="fn">DissectByProto</span>(raw, <span class="str">"IP"</span>)
+pkt, err = goscapy.<span class="fn">ParseAs</span>(raw, <span class="str">"IP"</span>)
 
 <span class="cmt">// 访问各层</span>
 pkt.<span class="fn">String</span>()              <span class="cmt">// "Ethernet / IP / TCP"</span>
 pkt.<span class="fn">GetLayer</span>(<span class="str">"IP"</span>)        <span class="cmt">// 获取 IP 层</span>
-pkt.<span class="fn">HasLayer</span>(<span class="str">"TCP"</span>)       <span class="cmt">// true</span></pre>
+pkt.<span class="fn">HasLayer</span>(<span class="str">"TCP"</span>)       <span class="cmt">// true</span>
+port, ok := goscapy.<span class="fn">Field</span>[<span class="type">uint16</span>](pkt, <span class="str">"TCP"</span>, <span class="str">"dport"</span>)</pre>
           </div>
         </div>
       </div>
@@ -501,15 +508,16 @@ pkt.<span class="fn">HasLayer</span>(<span class="str">"TCP"</span>)       <span
           <h3>发送与接收</h3>
         </div>
         <div class="table-wrapper"><table><thead><tr><th>函数</th><th>层级</th><th>说明</th></tr></thead><tbody>
+          <tr><td><code>cfg.FirstResponse(ctx, pkt)</code></td><td>L3 或 L2</td><td>发送并返回首个匹配响应；超时没有响应时返回 <code>nil, nil</code></td></tr>
+          <tr><td><code>cfg.Responses(ctx, pkt)</code></td><td>L3 或 L2</td><td>发送并收集匹配响应，直到超时或上下文取消</td></tr>
           <tr><td><code>Send(pkt, iface)</code></td><td>L3</td><td>在 IP 层级发送；OS 添加以太网头</td></tr>
           <tr><td><code>Sendp(pkt, iface)</code></td><td>L2</td><td>发送完整以太网帧；你控制一切</td></tr>
           <tr><td><code>Recv(iface, timeout)</code></td><td>L2</td><td>接收一个数据包并关闭</td></tr>
-          <tr><td><code>SendRecv(pkt, iface, timeout)</code></td><td>L3+L2</td><td>发送后收集所有响应</td></tr>
-          <tr><td><code>SendRecv1(pkt, iface, timeout)</code></td><td>L3+L2</td><td>发送后返回第一个响应</td></tr>
+          <tr><td><code>SendRecv / Sr 系列</code></td><td>L3+L2</td><td>基于配置式收发的兼容封装</td></tr>
         </tbody></table></div>
         <div class="note">
           <div class="admonition-title">📝 注意</div>
-          <code>SendRecv</code> 在发送之前打开接收器，以避免在回环接口上错过快速响应。
+          使用 <code>sendrecv.SendRecvConfig</code> 配置一次 <code>Interface</code> 和 <code>Timeout</code>。每次方法调用都会发送数据包，并在返回前关闭接收器。<code>Match</code> 为空时接受所有包。<code>sendrecv.DefaultMatch(pkt)</code> 支持 IPv4 和 IPv6 响应、ICMP 和 ICMPv6 Echo，并在 TCP SYN 探测时接受 SYN-ACK 或 RST。发送以太网帧时设置 <code>L2: true</code>。
         </div>
 
         <h3>原始套接字封装 (RawConn)</h3>
@@ -615,33 +623,53 @@ results, err := conn.<span class="fn">SendRecvBatch</span>(msgs)</pre>
           <div class="section-dot plum"></div>
           <h3>嗅探</h3>
         </div>
-        <h3>回调 API</h3>
+        <h3>使用 range 遍历数据包</h3>
+        <p>实时抓包和离线文件共用同一个同步迭代器。执行 <code>break</code> 即可停止，接收器或文件会自动关闭。</p>
         <div class="code-block">
           <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
           <div class="code-body">
-<pre>err := sniff.<span class="fn">Sniff</span>(sniff.<span class="type">SniffConfig</span>{
+<pre>cfg := sniff.<span class="type">SniffConfig</span>{
     Iface:   <span class="str">"eth0"</span>,
     Filter:  <span class="str">"icmp"</span>,
     Timeout: <span class="num">10</span> * time.Second,
-}, <span class="kw">func</span>(pkt *packet.<span class="type">Packet</span>) <span class="type">bool</span> {
-    fmt.<span class="fn">Println</span>(pkt.<span class="fn">String</span>())
-    <span class="kw">return</span> <span class="kw">true</span> <span class="cmt">// true = 继续嗅探</span>
-})</pre>
+}
+<span class="kw">for</span> pkt, err := <span class="kw">range</span> cfg.<span class="fn">Packets</span>(ctx) {
+    <span class="kw">if</span> err != <span class="kw">nil</span> {
+        <span class="fn">log.Fatal</span>(err)
+    }
+    fmt.<span class="fn">Println</span>(pkt.<span class="fn">Summary</span>())
+}</pre>
           </div>
         </div>
-        <h3>通道 API</h3>
+        <h3>离线和异步捕获</h3>
         <div class="code-block">
           <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
           <div class="code-body">
-<pre>ch, stop := sniff.<span class="fn">SniffChan</span>(sniff.<span class="type">SniffConfig</span>{
-    Iface: <span class="str">"eth0"</span>,
-    Count: <span class="num">10</span>,
-})
-<span class="kw">defer</span> <span class="fn">stop</span>()
-<span class="kw">for</span> pkt := <span class="kw">range</span> ch {
+<pre><span class="cmt">// 离线 pcap/pcapng 文件</span>
+fileCfg := sniff.<span class="type">OfflineConfig</span>{Path: <span class="str">"capture.pcap"</span>}
+<span class="kw">for</span> pkt, err := <span class="kw">range</span> fileCfg.<span class="fn">Packets</span>(ctx) {
+    <span class="kw">if</span> err != <span class="kw">nil</span> {
+        <span class="fn">log.Fatal</span>(err)
+    }
     fmt.<span class="fn">Println</span>(pkt)
+}
+
+<span class="cmt">// 可观察错误的异步捕获</span>
+capture, err := sniff.<span class="fn">Start</span>(ctx, cfg)
+<span class="kw">if</span> err != <span class="kw">nil</span> {
+    <span class="fn">log.Fatal</span>(err)
+}
+<span class="kw">for</span> pkt := <span class="kw">range</span> capture.<span class="fn">Packets</span>() {
+    fmt.<span class="fn">Println</span>(pkt)
+}
+<span class="kw">if</span> err := capture.<span class="fn">Wait</span>(); err != <span class="kw">nil</span> {
+    <span class="fn">log.Fatal</span>(err)
 }</pre>
           </div>
+        </div>
+        <div class="note">
+          <div class="admonition-title">📝 注意</div>
+          回调接口（<code>Sniff</code>、<code>SniffOffline</code>）和旧通道封装仍然可用。异步代码需要观察捕获错误时，优先使用 <code>Start</code> 而不是 <code>SniffChan</code>。
         </div>
 
         <h3>PacketMMAP (TPACKET_V3) API</h3>
@@ -674,19 +702,19 @@ fmt.<span class="fn">Printf</span>(<span class="str">"Received: %d | Dropped: %d
           <div class="section-dot amber"></div>
           <h3>BPF 过滤器</h3>
         </div>
-        <p>BPF 表达式被编译为内核级过滤器，实现最高性能。编译需要系统 PATH 中有 <code>tcpdump</code>。</p>
+        <p>BPF 表达式会编译为内核级过滤器。常见表达式使用纯 Go 汇编器；不支持的实时表达式可能回退到 PATH 中的 <code>tcpdump</code>。</p>
         <div class="code-block">
           <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
           <div class="code-body">
 <pre><span class="cmt">// 将过滤器字符串编译为 BPF 指令</span>
 instructions, err := sniff.<span class="fn">CompileFilter</span>(<span class="str">"tcp port 80 and host 192.168.1.1"</span>)
 
-<span class="cmt">// 使用预编译的指令（无需 tcpdump）</span>
-ch, stop := sniff.<span class="fn">SniffChan</span>(sniff.<span class="type">SniffConfig</span>{
+<span class="cmt">// 使用预编译指令</span>
+cfg := sniff.<span class="type">SniffConfig</span>{
     Iface:        <span class="str">"eth0"</span>,
     Instructions: instructions,
     Count:        <span class="num">100</span>,
-})</pre>
+}</pre>
           </div>
         </div>
         <div class="tip">

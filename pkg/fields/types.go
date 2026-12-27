@@ -274,6 +274,12 @@ func NewMACField(name string, defVal net.HardwareAddr) *MACField {
 }
 
 func (f *MACField) Pack(val any) ([]byte, error) {
+	if s, ok := val.(string); ok {
+		var b [6]byte
+		if parseMAC6(b[:], s) {
+			return b[:], nil
+		}
+	}
 	return macBytes(f.name, val)
 }
 

@@ -4,24 +4,17 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Quick Start — goscapy</title>
-  <meta name="description" content="Get up and running with goscapy in 5 minutes. Install, build, dissect, send, and sniff network packets with Go.">
+  <meta name="description" content="Build, validate, parse, inspect, send, receive, and capture network packets with goscapy's small Go API.">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🦎</text></svg>">
   <link rel="stylesheet" href="../css/style.css">
 </head>
 <body>
   <canvas id="particleCanvas"></canvas>
-
   <div class="container">
-
-    <!-- Header -->
     <div id="navbar"></div>
-
-    <!-- TOC -->
     <div id="toc"></div>
 
     <main id="mainContent">
-
-      <!-- Installation -->
       <div class="section" id="installation">
         <div class="section-title">
           <div class="section-dot terracotta"></div>
@@ -29,27 +22,21 @@
         </div>
         <p>Add goscapy to your project:</p>
         <div class="code-block">
-          <div class="code-header">
-            <span class="code-lang">bash</span>
-            <button class="code-copy">Copy</button>
-          </div>
+          <div class="code-header"><span class="code-lang">bash</span><button class="code-copy">Copy</button></div>
           <div class="code-body">
 <pre><span class="kw">go</span> get github.com/smallnest/goscapy</pre>
           </div>
         </div>
-        <p>Import the packages you need:</p>
+        <p>For common packet tasks, import the module root. Add only the packages you need for raw I/O:</p>
         <div class="code-block">
-          <div class="code-header">
-            <span class="code-lang">go</span>
-            <button class="code-copy">Copy</button>
-          </div>
+          <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
           <div class="code-body">
 <pre><span class="kw">import</span> (
+    <span class="str">"context"</span>
     <span class="str">"fmt"</span>
     <span class="str">"time"</span>
 
-    <span class="str">"github.com/smallnest/goscapy/pkg/goscapy"</span>
-    <span class="str">"github.com/smallnest/goscapy/pkg/packet"</span>
+    <span class="str">"github.com/smallnest/goscapy"</span>
     <span class="str">"github.com/smallnest/goscapy/pkg/sendrecv"</span>
     <span class="str">"github.com/smallnest/goscapy/pkg/sniff"</span>
 )</pre>
@@ -57,341 +44,167 @@
         </div>
         <div class="note">
           <div class="admonition-title">📝 Note</div>
-          Raw socket operations require root/administrator privileges. Run your programs with <code>sudo</code> on Linux or macOS.
+          Building and parsing do not need privileges. Raw socket send and live capture usually require <code>sudo</code> or administrator privileges.
         </div>
       </div>
 
-      <!-- Builder API -->
-      <div class="section" id="builder-api">
+      <div class="section" id="build">
         <div class="section-title">
           <div class="section-dot sage"></div>
-          <h3>Build a Packet (Builder API)</h3>
+          <h3>Build, validate, and serialize</h3>
         </div>
         <p>
-          The Builder API provides fluent method chaining for type-safe, explicit packet construction.
-          Each protocol layer has its own builder with methods for setting fields. Chain layers together
-          with <code>.Over()</code> and finalize with <code>.Build()</code>.
+          Pass layers from outermost to innermost. Address helpers take source before destination.
+          Chain methods to change defaults. <code>New</code> applies bindings such as IP protocol and EtherType automatically.
         </p>
-
-        <h3 style="margin-top:1rem;">Ethernet + IP + ICMP</h3>
         <div class="code-block">
-          <div class="code-header">
-            <span class="code-lang">go</span>
-            <button class="code-copy">Copy</button>
-          </div>
+          <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
           <div class="code-body">
-<pre><span class="cmt">// Build an ICMP Echo Request packet from scratch</span>
-pkt, err := goscapy.<span class="fn">NewEthernet</span>().
-    <span class="fn">SrcMAC</span>(<span class="str">"aa:bb:cc:dd:ee:ff"</span>).
-    <span class="fn">DstMAC</span>(<span class="str">"ff:ff:ff:ff:ff:ff"</span>).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewIP</span>().
-        <span class="fn">SrcIP</span>(<span class="str">"192.168.1.1"</span>).
-        <span class="fn">DstIP</span>(<span class="str">"8.8.8.8"</span>).
-        <span class="fn">TTL</span>(<span class="num">64</span>)).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewICMP</span>().
-        <span class="fn">Type</span>(<span class="num">8</span>).   <span class="cmt">// Echo Request</span>
-        <span class="fn">Code</span>(<span class="num">0</span>).
-        <span class="fn">ID</span>(<span class="num">1</span>).
-        <span class="fn">Seq</span>(<span class="num">1</span>)).
-    <span class="fn">Build</span>()
-<span class="kw">if</span> err != <span class="kw">nil</span> {
+<pre>pkt := goscapy.<span class="fn">New</span>(
+    goscapy.<span class="fn">Ethernet</span>(<span class="str">"02:00:00:00:00:01"</span>, <span class="str">"02:00:00:00:00:02"</span>),
+    goscapy.<span class="fn">IP</span>(<span class="str">"192.0.2.1"</span>, <span class="str">"192.0.2.2"</span>).<span class="fn">TTL</span>(<span class="num">42</span>),
+    goscapy.<span class="fn">UDP</span>(<span class="num">12345</span>, <span class="num">9000</span>),
+    goscapy.<span class="fn">Raw</span>([]<span class="type">byte</span>(<span class="str">"hello"</span>)),
+)
+<span class="kw">if</span> err := pkt.<span class="fn">Validate</span>(); err != <span class="kw">nil</span> {
     <span class="fn">log.Fatal</span>(err)
 }
-fmt.<span class="fn">Printf</span>(<span class="str">"Built %d bytes\n"</span>, <span class="fn">len</span>(pkt))</pre>
+raw, err := pkt.<span class="fn">Build</span>()
+<span class="kw">if</span> err != <span class="kw">nil</span> {
+    <span class="fn">log.Fatal</span>(err)
+}</pre>
           </div>
         </div>
-
-        <h3 style="margin-top:1rem;">Ethernet + IP + TCP</h3>
-        <div class="code-block">
-          <div class="code-header">
-            <span class="code-lang">go</span>
-            <button class="code-copy">Copy</button>
-          </div>
-          <div class="code-body">
-<pre><span class="cmt">// Build a TCP SYN packet</span>
-pkt, err := goscapy.<span class="fn">NewEthernet</span>().
-    <span class="fn">SrcMAC</span>(<span class="str">"aa:bb:cc:dd:ee:ff"</span>).
-    <span class="fn">DstMAC</span>(<span class="str">"11:22:33:44:55:66"</span>).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewIP</span>().
-        <span class="fn">SrcIP</span>(<span class="str">"192.168.1.100"</span>).
-        <span class="fn">DstIP</span>(<span class="str">"93.184.216.34"</span>)).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewTCP</span>().
-        <span class="fn">SrcPort</span>(<span class="num">12345</span>).
-        <span class="fn">DstPort</span>(<span class="num">80</span>).
-        <span class="fn">Flags</span>(<span class="num">0x02</span>).  <span class="cmt">// SYN</span>
-        <span class="fn">Seq</span>(<span class="num">1000</span>).
-        <span class="fn">Window</span>(<span class="num">65535</span>)).
-    <span class="fn">Build</span>()</pre>
-          </div>
-        </div>
-
-        <h3 style="margin-top:1rem;">Ethernet + IP + UDP</h3>
-        <div class="code-block">
-          <div class="code-header">
-            <span class="code-lang">go</span>
-            <button class="code-copy">Copy</button>
-          </div>
-          <div class="code-body">
-<pre><span class="cmt">// Build a UDP packet</span>
-pkt, err := goscapy.<span class="fn">NewEthernet</span>().
-    <span class="fn">SrcMAC</span>(<span class="str">"aa:bb:cc:dd:ee:ff"</span>).
-    <span class="fn">DstMAC</span>(<span class="str">"11:22:33:44:55:66"</span>).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewIP</span>().
-        <span class="fn">SrcIP</span>(<span class="str">"192.168.1.100"</span>).
-        <span class="fn">DstIP</span>(<span class="str">"8.8.8.8"</span>)).
-    <span class="fn">Over</span>(goscapy.<span class="fn">NewUDP</span>().
-        <span class="fn">SrcPort</span>(<span class="num">54321</span>).
-        <span class="fn">DstPort</span>(<span class="num">53</span>)).
-    <span class="fn">Build</span>()</pre>
-          </div>
-        </div>
-
         <div class="tip">
           <div class="admonition-title">💡 Tip</div>
-          Checksums (IP, TCP, UDP, ICMP) are calculated automatically during <code>.Build()</code>. You never need to set them manually.
+          <code>Validate</code> checks required conditional fields and MAC, IPv4, and IPv6 encoding. Checksums and lengths are calculated by <code>Build</code>.
         </div>
       </div>
 
-      <!-- Shortcut Functions -->
-      <div class="section" id="shortcut-functions">
-        <div class="section-title">
-          <div class="section-dot plum"></div>
-          <h3>Build a Packet (Shortcuts)</h3>
-        </div>
-        <p>
-          Shortcut functions build common protocol stacks in a single call. They use sensible defaults
-          (e.g. <code>srcMAC="00:00:00:00:00:00"</code>, <code>srcIP="0.0.0.0"</code>) so you only
-          specify what matters.
-        </p>
-        <div class="code-block">
-          <div class="code-header">
-            <span class="code-lang">go</span>
-            <button class="code-copy">Copy</button>
-          </div>
-          <div class="code-body">
-<pre><span class="cmt">// ICMP Echo Request — one line</span>
-pkt, err := goscapy.<span class="fn">EtherIPICMP</span>(<span class="str">"ff:ff:ff:ff:ff:ff"</span>, <span class="str">"8.8.8.8"</span>, <span class="num">8</span>, <span class="num">0</span>)
-
-<span class="cmt">// TCP SYN packet</span>
-pkt, err := goscapy.<span class="fn">EtherIPTCP</span>(
-    <span class="str">"aa:bb:cc:dd:ee:ff"</span>, <span class="str">"11:22:33:44:55:66"</span>,
-    <span class="str">"192.168.1.100"</span>, <span class="str">"93.184.216.34"</span>,
-    <span class="num">12345</span>, <span class="num">80</span>, <span class="num">0x02</span>,
-)
-
-<span class="cmt">// UDP packet</span>
-pkt, err := goscapy.<span class="fn">EtherIPUDP</span>(
-    <span class="str">"aa:bb:cc:dd:ee:ff"</span>, <span class="str">"11:22:33:44:55:66"</span>,
-    <span class="str">"192.168.1.100"</span>, <span class="str">"8.8.8.8"</span>,
-    <span class="num">54321</span>, <span class="num">53</span>,
-)
-
-<span class="cmt">// ARP request</span>
-pkt, err := goscapy.<span class="fn">EtherARP</span>(
-    <span class="str">"aa:bb:cc:dd:ee:ff"</span>, <span class="str">"ff:ff:ff:ff:ff:ff"</span>,
-    <span class="str">"192.168.1.100"</span>, <span class="str">"192.168.1.1"</span>,
-    <span class="num">1</span>, <span class="cmt">// ARP Request</span>
-)
-
-<span class="cmt">// IP-only packets (no Ethernet header)</span>
-pkt, err := goscapy.<span class="fn">IPICMP</span>(<span class="str">"192.168.1.100"</span>, <span class="str">"8.8.8.8"</span>, <span class="num">8</span>, <span class="num">0</span>)
-pkt, err := goscapy.<span class="fn">IPTCP</span>(<span class="str">"192.168.1.100"</span>, <span class="str">"93.184.216.34"</span>, <span class="num">12345</span>, <span class="num">80</span>, <span class="num">0x02</span>)
-pkt, err := goscapy.<span class="fn">IPUDP</span>(<span class="str">"192.168.1.100"</span>, <span class="str">"8.8.8.8"</span>, <span class="num">54321</span>, <span class="num">53</span>)</pre>
-          </div>
-        </div>
-      </div>
-
-      <!-- Dissect -->
-      <div class="section" id="dissect">
+      <div class="section" id="parse">
         <div class="section-title">
           <div class="section-dot amber"></div>
-          <h3>Dissect a Packet</h3>
+          <h3>Parse and read fields</h3>
         </div>
         <p>
-          Parse raw bytes back into a structured <code>Packet</code> object. goscapy auto-detects
-          the protocol at each layer and extracts all fields. Use <code>DissectEthernet</code>
-          for full frames or <code>DissectIP</code> for IP-only data.
+          <code>Parse</code> expects an Ethernet frame. Use <code>ParseAs</code> when the bytes start at another registered protocol.
+          Read a typed field from the first matching layer with <code>Field[T]</code>.
         </p>
         <div class="code-block">
-          <div class="code-header">
-            <span class="code-lang">go</span>
-            <button class="code-copy">Copy</button>
-          </div>
+          <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
           <div class="code-body">
-<pre><span class="cmt">// First, build a packet to dissect</span>
-raw, _ := goscapy.<span class="fn">EtherIPICMP</span>(<span class="str">"ff:ff:ff:ff:ff:ff"</span>, <span class="str">"8.8.8.8"</span>, <span class="num">8</span>, <span class="num">0</span>)
-
-<span class="cmt">// Dissect it back into layers</span>
-pkt, err := packet.<span class="fn">Dissect</span>(raw, packet.DissectEthernet)
+<pre>decoded, err := goscapy.<span class="fn">Parse</span>(raw)
 <span class="kw">if</span> err != <span class="kw">nil</span> {
     <span class="fn">log.Fatal</span>(err)
 }
+fmt.<span class="fn">Println</span>(decoded) <span class="cmt">// Ethernet / IP / UDP / Raw</span>
 
-<span class="cmt">// Print the layer stack</span>
-fmt.<span class="fn">Println</span>(pkt.<span class="fn">String</span>()) <span class="cmt">// "Ethernet / IP / ICMP"</span>
+port, ok := goscapy.<span class="fn">Field</span>[<span class="type">uint16</span>](decoded, <span class="str">"UDP"</span>, <span class="str">"dport"</span>)
+<span class="kw">if</span> ok {
+    fmt.<span class="fn">Println</span>(<span class="str">"destination port:"</span>, port)
+}
 
-<span class="cmt">// One-line summary</span>
-fmt.<span class="fn">Println</span>(pkt.<span class="fn">Summary</span>()) <span class="cmt">// "IP 192.168.1.1 > 8.8.8.8 / ICMP echo-request"</span>
-
-<span class="cmt">// Detailed layer-by-layer display</span>
-pkt.<span class="fn">Show</span>()
-
-<span class="cmt">// Access individual layers</span>
-eth := packet.<span class="fn">Ethernet</span>(pkt)
-fmt.<span class="fn">Printf</span>(<span class="str">"SrcMAC: %s\n"</span>, eth.<span class="fn">SrcMAC</span>())
-fmt.<span class="fn">Printf</span>(<span class="str">"DstMAC: %s\n"</span>, eth.<span class="fn">DstMAC</span>())
-
-ip := packet.<span class="fn">IP</span>(pkt)
-fmt.<span class="fn">Printf</span>(<span class="str">"SrcIP: %s  DstIP: %s  TTL: %d\n"</span>,
-    ip.<span class="fn">SrcIP</span>(), ip.<span class="fn">DstIP</span>(), ip.<span class="fn">TTL</span>())</pre>
+<span class="cmt">// IP-only or IPv6-only bytes:</span>
+ipPkt, err := goscapy.<span class="fn">ParseAs</span>(raw, <span class="str">"IP"</span>)
+v6Pkt, err := goscapy.<span class="fn">ParseAs</span>(raw, <span class="str">"IPv6"</span>)</pre>
           </div>
         </div>
-        <div class="tip">
-          <div class="admonition-title">💡 Tip</div>
-          Use <code>packet.DissectIP</code> instead of <code>packet.DissectEthernet</code> when your raw bytes start at the IP header (no Ethernet frame).
+        <div class="note">
+          <div class="admonition-title">📝 Note</div>
+          <code>Field[T]</code> returns <code>false</code> for a missing packet, layer, field, or failed type assertion. A valid zero value still returns <code>true</code>.
         </div>
       </div>
 
-      <!-- Send -->
       <div class="section" id="send">
         <div class="section-title">
           <div class="section-dot teal"></div>
-          <h3>Send a Packet</h3>
+          <h3>Send and receive</h3>
         </div>
-        <p>goscapy supports sending at two levels:</p>
-        <ul class="step-list">
-          <li><strong>L3 (Send)</strong> — sends at the IP level. The OS adds the Ethernet header. Use for IP+Transport packets.</li>
-          <li><strong>L2 (Sendp)</strong> — sends the full Ethernet frame. You control the entire packet.</li>
-        </ul>
-        <div class="code-block">
-          <div class="code-header">
-            <span class="code-lang">go</span>
-            <button class="code-copy">Copy</button>
-          </div>
-          <div class="code-body">
-<pre><span class="cmt">// Build an ICMP Echo Request</span>
-raw, _ := goscapy.<span class="fn">EtherIPICMP</span>(<span class="str">"ff:ff:ff:ff:ff:ff"</span>, <span class="str">"8.8.8.8"</span>, <span class="num">8</span>, <span class="num">0</span>)
-pkt, _ := packet.<span class="fn">Dissect</span>(raw, packet.DissectEthernet)
-
-<span class="cmt">// Send at L3 — OS handles Ethernet framing</span>
-err := sendrecv.<span class="fn">Send</span>(pkt, <span class="str">"eth0"</span>)
-
-<span class="cmt">// Send at L2 — you provide the full frame</span>
-err = sendrecv.<span class="fn">Sendp</span>(pkt, <span class="str">"eth0"</span>)</pre>
-          </div>
-        </div>
-
-        <h3 style="margin-top:1rem;">Send and Receive a Response</h3>
         <p>
-          Use <code>SendRecv</code> to send a packet and collect responses, or
-          <code>SendRecv1</code> to get just the first response:
+          Configure the interface and timeout once, then choose how many responses you need.
+          Each call sends the supplied packet.
         </p>
         <div class="code-block">
-          <div class="code-header">
-            <span class="code-lang">go</span>
-            <button class="code-copy">Copy</button>
-          </div>
+          <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
           <div class="code-body">
-<pre><span class="cmt">// Send ICMP Echo and wait for reply</span>
-raw, _ := goscapy.<span class="fn">EtherIPICMP</span>(<span class="str">"ff:ff:ff:ff:ff:ff"</span>, <span class="str">"8.8.8.8"</span>, <span class="num">8</span>, <span class="num">0</span>)
-pkt, _ := packet.<span class="fn">Dissect</span>(raw, packet.DissectEthernet)
+<pre>ctx := context.<span class="fn">Background</span>()
+ping := goscapy.<span class="fn">New</span>(
+    goscapy.<span class="fn">IP</span>(<span class="str">"192.0.2.1"</span>, <span class="str">"192.0.2.2"</span>),
+    goscapy.<span class="fn">ICMP</span>(<span class="num">8</span>, <span class="num">0</span>).<span class="fn">ID</span>(<span class="num">1</span>).<span class="fn">Seq</span>(<span class="num">1</span>),
+)
+cfg := sendrecv.<span class="type">SendRecvConfig</span>{
+    Interface: <span class="str">"eth0"</span>,
+    Timeout:   <span class="num">3</span> * time.Second,
+    Match:     sendrecv.<span class="fn">DefaultMatch</span>(ping),
+}
 
-<span class="cmt">// Get all responses within 3 seconds</span>
-sent, responses, err := sendrecv.<span class="fn">SendRecv</span>(pkt, <span class="str">"eth0"</span>, <span class="num">3</span>*time.Second)
-fmt.<span class="fn">Printf</span>(<span class="str">"Got %d responses\n"</span>, <span class="fn">len</span>(responses))
-
-<span class="cmt">// Or just get the first response</span>
-sent, reply, err := sendrecv.<span class="fn">SendRecv1</span>(pkt, <span class="str">"eth0"</span>, <span class="num">3</span>*time.Second)
-<span class="kw">if</span> reply != <span class="kw">nil</span> {
-    fmt.<span class="fn">Println</span>(<span class="str">"Reply:"</span>, reply.<span class="fn">String</span>())
-}</pre>
+reply, err := cfg.<span class="fn">FirstResponse</span>(ctx, ping)
+replies, err := cfg.<span class="fn">Responses</span>(ctx, ping)</pre>
           </div>
         </div>
-        <div class="note">
-          <div class="admonition-title">📝 Note</div>
-          <code>SendRecv</code> opens the receiver <strong>before</strong> sending to avoid missing fast responses (e.g. on loopback).
-        </div>
+        <ul class="step-list">
+          <li><code>FirstResponse</code> returns the first matching reply. A timeout with no reply returns <code>nil, nil</code>.</li>
+          <li><code>Responses</code> returns a slice. It may return partial results together with an error.</li>
+          <li>A nil <code>Match</code> accepts every received packet. Set <code>L2: true</code> to send an Ethernet frame.</li>
+          <li>For one-way traffic, use <code>sendrecv.Send</code> at L3 or <code>sendrecv.Sendp</code> at L2.</li>
+        </ul>
       </div>
 
-      <!-- Sniff -->
       <div class="section" id="sniff">
         <div class="section-title">
           <div class="section-dot violet"></div>
-          <h3>Sniff Packets</h3>
+          <h3>Capture packets</h3>
         </div>
         <p>
-          Capture live traffic using either a <strong>callback handler</strong> or a <strong>channel</strong>.
-          Both support BPF filter expressions (requires <code>tcpdump</code> on PATH for compilation).
+          Live capture and offline files use the same synchronous range loop.
+          Errors are yielded as the final result, and <code>break</code> closes the receiver or file.
         </p>
-
-        <h3 style="margin-top:1rem;">Callback-Based Sniffing</h3>
         <div class="code-block">
-          <div class="code-header">
-            <span class="code-lang">go</span>
-            <button class="code-copy">Copy</button>
-          </div>
+          <div class="code-header"><span class="code-lang">go</span><button class="code-copy">Copy</button></div>
           <div class="code-body">
-<pre><span class="cmt">// Sniff ICMP packets for 10 seconds</span>
-err := sniff.<span class="fn">Sniff</span>(sniff.<span class="type">SniffConfig</span>{
-    Iface:   <span class="str">"eth0"</span>,
-    Filter:  <span class="str">"icmp"</span>,
-    Timeout: <span class="num">10</span> * time.Second,
-}, <span class="kw">func</span>(pkt *packet.<span class="type">Packet</span>) <span class="type">bool</span> {
-    fmt.<span class="fn">Println</span>(pkt.<span class="fn">String</span>())
-    <span class="kw">return</span> <span class="kw">true</span> <span class="cmt">// continue sniffing</span>
-})</pre>
-          </div>
-        </div>
-
-        <h3 style="margin-top:1rem;">Channel-Based Sniffing</h3>
-        <div class="code-block">
-          <div class="code-header">
-            <span class="code-lang">go</span>
-            <button class="code-copy">Copy</button>
-          </div>
-          <div class="code-body">
-<pre><span class="cmt">// Capture exactly 5 TCP packets</span>
-ch, stop := sniff.<span class="fn">SniffChan</span>(sniff.<span class="type">SniffConfig</span>{
+<pre><span class="cmt">// Live capture</span>
+cfg := sniff.<span class="type">SniffConfig</span>{
     Iface:  <span class="str">"eth0"</span>,
-    Filter: <span class="str">"tcp"</span>,
+    Filter: <span class="str">"icmp"</span>,
     Count:  <span class="num">5</span>,
-})
-<span class="kw">defer</span> <span class="fn">stop</span>()
+}
+<span class="kw">for</span> pkt, err := <span class="kw">range</span> cfg.<span class="fn">Packets</span>(ctx) {
+    <span class="kw">if</span> err != <span class="kw">nil</span> {
+        <span class="fn">log.Fatal</span>(err)
+    }
+    fmt.<span class="fn">Println</span>(pkt.<span class="fn">Summary</span>())
+}
 
-<span class="kw">for</span> pkt := <span class="kw">range</span> ch {
-    fmt.<span class="fn">Println</span>(pkt.<span class="fn">String</span>())
+<span class="cmt">// Offline pcap/pcapng capture</span>
+fileCfg := sniff.<span class="type">OfflineConfig</span>{Path: <span class="str">"capture.pcap"</span>}
+<span class="kw">for</span> pkt, err := <span class="kw">range</span> fileCfg.<span class="fn">Packets</span>(ctx) {
+    <span class="kw">if</span> err != <span class="kw">nil</span> {
+        <span class="fn">log.Fatal</span>(err)
+    }
+    fmt.<span class="fn">Println</span>(pkt)
 }</pre>
           </div>
         </div>
-        <div class="note">
-          <div class="admonition-title">📝 Note</div>
-          BPF filters are compiled at kernel level for maximum performance. Use
-          <code>sniff.CompileFilter("tcp port 80")</code> to pre-compile filter strings.
+        <div class="tip">
+          <div class="admonition-title">💡 Tip</div>
+          Use <code>fileCfg.PacketsFrom(ctx, reader)</code> for an <code>io.Reader</code>. Callback, channel, and asynchronous <code>Capture</code> APIs remain available for specialized use.
         </div>
       </div>
 
-      <!-- Next Steps -->
       <div class="section" id="next-steps">
         <div class="section-title">
           <div class="section-dot coral"></div>
-          <h3>Next Steps</h3>
+          <h3>Next steps</h3>
         </div>
-        <p>Now that you know the basics, explore more:</p>
         <ul class="step-list">
-          <li><a href="https://pkg.go.dev/github.com/smallnest/goscapy" target="_blank" rel="noopener">Full API Reference</a> — all packages, types, and functions</li>
-          <li><a href="https://github.com/smallnest/goscapy" target="_blank" rel="noopener">GitHub Repository</a> — source code, issues, and contributions</li>
-          <li>Advanced: ARP, VXLAN, GRE, DNS, DHCP, BGP, OSPF, TLS, QUIC protocols</li>
-          <li>Advanced: Layer binding and auto-field inference</li>
-          <li>Advanced: Packet introspection (<code>Show()</code> / <code>Summary()</code>)</li>
-          <li>Advanced: p0f passive OS fingerprinting</li>
-          <li>Advanced: PCAP file read/write and TCP stream reassembly</li>
-          <li>Advanced: Contrib module on-demand loading</li>
+          <li><a href="guide.html">Complete guide</a> — package boundaries and advanced builders</li>
+          <li><a href="examples/basic.html">Packet examples</a> — Ethernet, IP, TCP, UDP, ARP, and tunnels</li>
+          <li><a href="examples/sniff.html">Sniffing examples</a> — iterators, filters, offline replay, and worker pools</li>
+          <li><a href="https://pkg.go.dev/github.com/smallnest/goscapy" target="_blank" rel="noopener">Go API reference</a> — generated godoc for every package</li>
         </ul>
       </div>
-
     </main>
 
-    <!-- Footer -->
     <p class="footer">
       <span class="footer-links">
         <a href="index.html">Home</a>
@@ -401,10 +214,8 @@ ch, stop := sniff.<span class="fn">SniffChan</span>(sniff.<span class="type">Sni
       </span>
       &copy; 2026 goscapy contributors. Licensed under MIT.
     </p>
-
   </div>
 
-  <!-- Scripts -->
   <script src="../js/particles.js"></script>
   <script src="../js/nav.js"></script>
   <script src="../js/sidebar.js"></script>
