@@ -45,6 +45,9 @@ func TestZeroCopyPlatformSupport(t *testing.T) {
 		}
 	case "linux":
 		err = conn.SetZeroCopy(true)
+		if errors.Is(err, ErrNotSupported) {
+			t.Skipf("SO_ZEROCOPY unavailable on this socket: %v", err)
+		}
 		if err != nil {
 			t.Fatalf("expected SetZeroCopy(true) to succeed on Linux, got %v", err)
 		}

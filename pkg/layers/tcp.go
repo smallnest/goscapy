@@ -56,9 +56,6 @@ func TCPDataOffset(dataofs uint8) int {
 	return int(dataofs>>4) * 4
 }
 
-// tcpBuildHook is called during Packet.Build() for TCP layers.
-// It auto-computes dataofs (based on options length) and the TCP checksum
-// using the IPv4 or IPv6 pseudo-header, writing directly into buf.
 func tcpBuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []byte) (int, error) {
 	layer := pkt.Layers()[layerIdx]
 
@@ -68,27 +65,26 @@ func tcpBuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []byt
 	}
 	_ = layer.Set("dataofs", uint8(len(buf)/4<<4))
 
-	// Serialize with zero checksum into buf.
-	_ = layer.SetUint("chksum", 0)
-	n, err := layer.SerializeInto(buf)
-	if err != nil {
-		return 0, err
-	}
+	return encodeChecksum(pkt, layerIdx, upperBytes, buf)
+}
+
+func finalizeTCP(pkt *packet.Packet, layerIdx int, upperBytes, buf []byte) error {
+	layer := pkt.Layers()[layerIdx]
 
 	// Compute checksum without concatenation.
 	addr, err := findIPAddressesAny(pkt, layerIdx)
 	if err != nil {
-		return 0, err
+		return err
 	}
 
 	var csum uint16
 	if addr.isV6 {
-		csum = checksumIPv6Pseudo(addr.src[:addr.size], addr.dst[:addr.size], IPv6NextHdrTCP, buf[:n], upperBytes)
+		csum = checksumIPv6Pseudo(addr.src[:addr.size], addr.dst[:addr.size], IPv6NextHdrTCP, buf, upperBytes)
 	} else {
-		csum = checksumIPv4Pseudo(addr.src[:addr.size], addr.dst[:addr.size], 6, buf[:n], upperBytes)
+		csum = checksumIPv4Pseudo(addr.src[:addr.size], addr.dst[:addr.size], 6, buf, upperBytes)
 	}
 	_ = layer.SetUint("chksum", uint64(csum))
 	buf[16] = byte(csum >> 8)
 	buf[17] = byte(csum)
-	return n, nil
+	return nil
 }

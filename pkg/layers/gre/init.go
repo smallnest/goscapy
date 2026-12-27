@@ -2,9 +2,12 @@ package gre
 
 import "github.com/smallnest/goscapy/pkg/packet"
 
-func init() {
-	packet.RegisterLayer("GRE", NewGRELayer)
-	packet.RegisterKeyField("GRE", "proto")
-	packet.RegisterNextLayer("GRE", uint64(0x0800), "IP")
-	packet.RegisterNextLayer("GRE", uint64(0x6558), "Ethernet")
+func Register(r *packet.Registry) error {
+	r.RegisterLayer("GRE", NewGRELayer)
+	r.RegisterKeyField("GRE", "proto")
+	r.RegisterNextLayer("GRE", uint64(ProtoIP), "IP")
+	r.RegisterNextLayer("GRE", uint64(ProtoEthernet), "Ethernet")
+	r.RegisterHeuristic("IP", "proto", uint8(47), "GRE")
+	r.RegisterBinding("GRE", "IP", "proto", uint8(47))
+	return nil
 }

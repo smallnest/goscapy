@@ -38,26 +38,16 @@ func NewICMPEcho(id, seq uint16) *packet.Layer {
 	return l
 }
 
-// icmpBuildHook is called during Packet.Build() for ICMP layers.
-// It auto-computes the ICMP checksum over the full message (header + payload),
-// writing directly into buf.
-func icmpBuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []byte) (int, error) {
+func finalizeICMP(pkt *packet.Packet, layerIdx int, upperBytes, buf []byte) error {
 	layer := pkt.Layers()[layerIdx]
 
-	// Serialize header with zero checksum into buf.
-	_ = layer.SetUint("chksum", 0)
-	n, err := layer.SerializeInto(buf)
-	if err != nil {
-		return 0, err
-	}
-
 	// Compute checksum over header + upperBytes without concatenation.
-	sum := checksumSum(buf[:n])
+	sum := checksumSum(buf)
 	sum += checksumSum(upperBytes)
 	csum := foldChecksum(sum)
 
 	_ = layer.SetUint("chksum", uint64(csum))
 	buf[2] = byte(csum >> 8)
 	buf[3] = byte(csum)
-	return n, nil
+	return nil
 }

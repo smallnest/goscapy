@@ -23,12 +23,13 @@ const (
 // FanoutReceiver distributes packets across N AF_PACKET sockets in a single
 // fanout group for multi-core parallel capture.
 type FanoutReceiver struct {
-	mu      sync.Mutex
-	fds     []int
-	iface   string
-	groupID uint16
-	mode    uint16
-	n       int
+	mu       sync.Mutex
+	fds      []int
+	iface    string
+	groupID  uint16
+	mode     uint16
+	n        int
+	registry *packet.Registry
 }
 
 // FanoutOption configures a FanoutReceiver.
@@ -42,6 +43,12 @@ func WithFanoutMode(mode uint16) FanoutOption {
 // WithFanoutGroupID sets the fanout group ID. Defaults to pid-based.
 func WithFanoutGroupID(id uint16) FanoutOption {
 	return func(f *FanoutReceiver) { f.groupID = id }
+}
+
+// WithFanoutRegistry dissects captured frames with registry. A nil registry
+// uses [packet.DefaultRegistry].
+func WithFanoutRegistry(registry *packet.Registry) FanoutOption {
+	return func(f *FanoutReceiver) { f.registry = registry }
 }
 
 // OpenFanoutReceiver creates N AF_PACKET sockets joined to the same fanout group
@@ -121,7 +128,7 @@ func (fr *FanoutReceiver) RecvParallel(handler func(*packet.Packet)) {
 					continue
 				}
 
-				pkt, err := packet.Dissect(buf[:n], ethernetStartFn)
+				pkt, err := fr.dissect(buf[:n])
 				if err != nil {
 					continue
 				}
@@ -130,6 +137,10 @@ func (fr *FanoutReceiver) RecvParallel(handler func(*packet.Packet)) {
 		}(fd)
 	}
 	wg.Wait()
+}
+
+func (fr *FanoutReceiver) dissect(raw []byte) (*packet.Packet, error) {
+	return dissectCaptured(fr.registry, raw, ethernetStartFn)
 }
 
 // Close releases all sockets in the fanout group.

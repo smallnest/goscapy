@@ -123,10 +123,18 @@ func TestSendRawRecvRawPermission(t *testing.T) {
 	}
 }
 
-func TestSendRawRecvRawICMP(t *testing.T) {
+func TestSendRawAndRawConnRecvICMP(t *testing.T) {
 	if os.Getuid() != 0 {
-		t.Skip("skipping TestSendRawRecvRawICMP: requires root privileges")
+		t.Skip("skipping TestSendRawAndRawConnRecvICMP: requires root privileges")
 	}
+
+	// The receive socket must exist before the request is sent. RecvRaw opens
+	// a temporary socket, so a request/response exchange needs one RawConn.
+	conn, err := DialRaw(1)
+	if err != nil {
+		t.Fatalf("failed to dial raw socket: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
 
 	// Build an ICMP Echo Request payload
 	icmp := layers.NewICMPEcho(0x8888, 1)
@@ -149,7 +157,7 @@ func TestSendRawRecvRawICMP(t *testing.T) {
 
 	for time.Now().Before(deadline) {
 		remaining := time.Until(deadline)
-		data, ip, err := RecvRaw(1, remaining)
+		data, ip, err := conn.Recv(remaining)
 		if err != nil {
 			if errors.Is(err, ErrTimeout) {
 				t.Fatalf("timeout waiting for response")

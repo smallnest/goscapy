@@ -40,10 +40,12 @@ func (c *RawConn) RecvmsgOOB(timeout time.Duration) (data []byte, oob []byte, sr
 // This is the zero-allocation path — the caller owns both buffers.
 // Use ParseTimestamp(oob[:oobn]) to extract timestamps from the OOB data.
 func (c *RawConn) RecvmsgOOBInto(buf, oobBuf []byte, timeout time.Duration) (n int, oobn int, src string, err error) {
+	flags := uintptr(0)
 	if timeout > 0 {
 		if err := waitRecv(c.fd, timeout); err != nil {
 			return 0, 0, "", err
 		}
+		flags = syscall.MSG_DONTWAIT
 	}
 
 	// Prepare iovec for scatter read.
@@ -65,7 +67,7 @@ func (c *RawConn) RecvmsgOOBInto(buf, oobBuf []byte, timeout time.Duration) (n i
 		msg.SetControllen(len(oobBuf))
 	}
 
-	rn, _, e := syscall.Syscall(syscall.SYS_RECVMSG, uintptr(c.fd), uintptr(unsafePtrMsg(&msg)), syscall.MSG_DONTWAIT)
+	rn, _, e := syscall.Syscall(syscall.SYS_RECVMSG, uintptr(c.fd), uintptr(unsafePtrMsg(&msg)), flags)
 	if e != 0 {
 		if isWouldBlock(e) {
 			return 0, 0, "", fmt.Errorf("%w after %v", ErrTimeout, timeout)

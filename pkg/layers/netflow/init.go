@@ -4,29 +4,30 @@ import (
 	"github.com/smallnest/goscapy/pkg/packet"
 )
 
-func init() {
+func Register(r *packet.Registry) error {
 	// Heuristic: UDP port 2055 → Netflow (V5/V9/IPFIX).
-	packet.RegisterHeuristic("UDP", "dport", uint16(2055), "NetflowV5")
-	packet.RegisterHeuristic("UDP", "sport", uint16(2055), "NetflowV5")
+	r.RegisterHeuristic("UDP", "dport", uint16(2055), "NetflowV5")
+	r.RegisterHeuristic("UDP", "sport", uint16(2055), "NetflowV5")
 	// Also match common alternate ports.
-	packet.RegisterHeuristic("UDP", "dport", uint16(9996), "NetflowV5")
-	packet.RegisterHeuristic("UDP", "sport", uint16(9996), "NetflowV5")
+	r.RegisterHeuristic("UDP", "dport", uint16(9996), "NetflowV5")
+	r.RegisterHeuristic("UDP", "sport", uint16(9996), "NetflowV5")
 
 	// Register layer factories.
-	packet.RegisterLayer("NetflowV5", NewNetflowV5)
-	packet.RegisterLayer("NetflowV9", NewNetflowV9)
-	packet.RegisterLayer("IPFIX", NewIPFIX)
+	r.RegisterLayer("NetflowV5", NewNetflowV5)
+	r.RegisterLayer("NetflowV9", NewNetflowV9)
+	r.RegisterLayer("IPFIX", NewIPFIX)
 
 	// Register variable header size for version-based auto-detection.
-	packet.RegisterHeaderSizeFunc("NetflowV5", func(layer *packet.Layer) int {
+	r.RegisterHeaderSizeFunc("NetflowV5", func(layer *packet.Layer) int {
 		return 24
 	})
-	packet.RegisterHeaderSizeFunc("NetflowV9", func(layer *packet.Layer) int {
+	r.RegisterHeaderSizeFunc("NetflowV9", func(layer *packet.Layer) int {
 		return 20
 	})
-	packet.RegisterHeaderSizeFunc("IPFIX", func(layer *packet.Layer) int {
+	r.RegisterHeaderSizeFunc("IPFIX", func(layer *packet.Layer) int {
 		return 16
 	})
+	return nil
 }
 
 // DetectNetflowVersion reads the version from raw bytes and returns the layer name.

@@ -142,7 +142,7 @@ func (l *Layer) Values() map[string]any {
 }
 
 // Copy duplicates the field map. Definitions and reference-valued fields
-// (such as payload slices) are shared.
+// (such as payload slices) are shared. Use DeepCopy for independent values.
 func (l *Layer) Copy() *Layer {
 	l = l.expose()
 	return &Layer{proto: l.proto, fields: l.fields, values: l.Values()}
@@ -174,8 +174,7 @@ func (l *Layer) FieldIndex(name string) int {
 // Registered bindings are applied: if a BindingRule exists for
 // (upper.Proto, this.Proto), this layer's bound field is set automatically.
 func (l *Layer) Over(upper *Layer) *Packet {
-	applyBindings(l, upper)
-	return NewFrom(l, upper)
+	return defaultRegistry.Over(l, upper)
 }
 
 // ParseFields deserializes raw bytes into field values in definition order.

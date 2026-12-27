@@ -38,6 +38,9 @@ type Config struct {
 	// Iface is the interface to listen and reply on (required).
 	Iface string
 
+	// Registry dissects captured packets. Nil uses packet.DefaultRegistry.
+	Registry *packet.Registry
+
 	// Instructions is an optional pre-compiled BPF filter applied at the
 	// kernel level to reduce the packets delivered to IsRequest.
 	Instructions []sendrecv.BPFInstruction
@@ -101,11 +104,38 @@ func (am *AnsweringMachine) SetOnReply(fn func(request, reply *packet.Packet)) *
 // limit is reached, or a fatal receive error occurs. It returns the number of
 // replies sent and the terminating error (nil or ctx.Err() on clean stop).
 func (am *AnsweringMachine) Run(ctx context.Context) (int, error) {
+	return am.run(ctx, platformAnswerDeps())
+}
+
+type answerDeps struct {
+	open func(string, []sendrecv.BPFInstruction, *packet.Registry) (sendrecv.Receiver, error)
+	send func(*packet.Packet, string, bool) error
+}
+
+func platformAnswerDeps() answerDeps {
+	return answerDeps{
+		open: sendrecv.OpenFilteredReceiverWithRegistry,
+		send: func(pkt *packet.Packet, iface string, l2 bool) error {
+			if l2 {
+				return sendrecv.Sendp(pkt, iface)
+			}
+			return sendrecv.Send(pkt, iface)
+		},
+	}
+}
+
+func (am *AnsweringMachine) run(ctx context.Context, deps answerDeps) (int, error) {
+	if ctx == nil {
+		return 0, fmt.Errorf("answer: nil context")
+	}
 	if am.cfg.Iface == "" {
 		return 0, fmt.Errorf("answer: interface is required")
 	}
 	if am.funcs.IsRequest == nil || am.funcs.MakeReply == nil {
 		return 0, fmt.Errorf("answer: IsRequest and MakeReply are required")
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
 	}
 
 	readTimeout := am.cfg.ReadTimeout
@@ -113,7 +143,7 @@ func (am *AnsweringMachine) Run(ctx context.Context) (int, error) {
 		readTimeout = time.Second
 	}
 
-	rx, err := sendrecv.OpenFilteredReceiver(am.cfg.Iface, am.cfg.Instructions)
+	rx, err := deps.open(am.cfg.Iface, am.cfg.Instructions, am.cfg.Registry)
 	if err != nil {
 		return 0, fmt.Errorf("answer: open receiver: %w", err)
 	}
@@ -127,7 +157,7 @@ func (am *AnsweringMachine) Run(ctx context.Context) (int, error) {
 		default:
 		}
 
-		pkt, err := rx.Recv(readTimeout)
+		pkt, err := sendrecv.RecvContext(ctx, rx, readTimeout)
 		if err != nil {
 			if errors.Is(err, sendrecv.ErrTimeout) {
 				continue
@@ -143,11 +173,7 @@ func (am *AnsweringMachine) Run(ctx context.Context) (int, error) {
 			continue
 		}
 
-		if am.cfg.SendL2 {
-			err = sendrecv.Sendp(reply, am.cfg.Iface)
-		} else {
-			err = sendrecv.Send(reply, am.cfg.Iface)
-		}
+		err = deps.send(reply, am.cfg.Iface, am.cfg.SendL2)
 		if err != nil {
 			return replies, fmt.Errorf("answer: send reply: %w", err)
 		}

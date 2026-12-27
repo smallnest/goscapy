@@ -4,9 +4,11 @@ package pcap
 
 import (
 	"bufio"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"io"
+	"math/bits"
 	"os"
 	"time"
 
@@ -47,12 +49,21 @@ type PacketRecord struct {
 	LinkType   uint32
 }
 
-// Packet dissects the raw capture data and returns a structured packet.
+// Packet dissects the raw capture data with [packet.DefaultRegistry].
 func (r *PacketRecord) Packet() (*packet.Packet, error) {
+	return r.PacketWithRegistry(nil)
+}
+
+// PacketWithRegistry dissects the raw capture data with registry. A nil
+// registry uses [packet.DefaultRegistry].
+func (r *PacketRecord) PacketWithRegistry(registry *packet.Registry) (*packet.Packet, error) {
 	startFn := linkTypeStartFn(r.LinkType)
 	data := r.Data
 	if r.LinkType == LinkTypeNull && len(data) >= 4 {
 		data = data[4:]
+	}
+	if registry != nil {
+		return registry.Dissect(data, startFn)
 	}
 	return packet.Dissect(data, startFn)
 }
@@ -75,6 +86,7 @@ type Reader struct {
 type pcapngInterface struct {
 	linkType uint32
 	snapLen  uint32
+	tsResol  byte
 }
 
 const (
@@ -147,10 +159,30 @@ func (rd *Reader) ReadPacketInto(dst *PacketRecord) error {
 // The channel is closed when EOF is reached or an error occurs.
 // If errp is non-nil, the final error (other than io.EOF) is stored there.
 func (rd *Reader) Packets(errp *error) <-chan *PacketRecord {
+	return rd.PacketsContext(context.Background(), errp)
+}
+
+// PacketsContext is like [Reader.Packets] and stops when ctx is cancelled.
+// Cancellation is checked between records and cannot interrupt a blocking
+// Read. If errp is non-nil, a cancellation error is stored there.
+func (rd *Reader) PacketsContext(ctx context.Context, errp *error) <-chan *PacketRecord {
 	ch := make(chan *PacketRecord, 64)
+	if ctx == nil {
+		if errp != nil {
+			*errp = fmt.Errorf("pcap: nil context")
+		}
+		close(ch)
+		return ch
+	}
 	go func() {
 		defer close(ch)
 		for {
+			if err := ctx.Err(); err != nil {
+				if errp != nil {
+					*errp = err
+				}
+				return
+			}
 			rec, err := rd.ReadPacket()
 			if err != nil {
 				if err != io.EOF && errp != nil {
@@ -158,7 +190,14 @@ func (rd *Reader) Packets(errp *error) <-chan *PacketRecord {
 				}
 				return
 			}
-			ch <- rec
+			select {
+			case ch <- rec:
+			case <-ctx.Done():
+				if errp != nil {
+					*errp = ctx.Err()
+				}
+				return
+			}
 		}
 	}()
 	return ch
@@ -446,9 +485,10 @@ func (rd *Reader) readPcapngIDB(totalLen uint32) error {
 	iface := pcapngInterface{
 		linkType: uint32(rd.byteOrder.Uint16(fixed[0:2])),
 		snapLen:  rd.byteOrder.Uint32(fixed[4:8]),
+		tsResol:  6, // pcapng default: microseconds
 	}
-	if err := discardExact(rd.r, bodyLen-8); err != nil {
-		return fmt.Errorf("pcap: skip IDB options: %w", err)
+	if err := rd.readPcapngIDBOptions(bodyLen-8, &iface); err != nil {
+		return err
 	}
 	if err := rd.readPcapngTrailingLen(totalLen); err != nil {
 		return err
@@ -457,6 +497,57 @@ func (rd *Reader) readPcapngIDB(totalLen uint32) error {
 	if len(rd.interfaces) == 1 {
 		rd.linkType = iface.linkType
 		rd.snapLen = iface.snapLen
+	}
+	return nil
+}
+
+func (rd *Reader) readPcapngIDBOptions(remaining uint32, iface *pcapngInterface) error {
+	for remaining > 0 {
+		if remaining < 4 {
+			return fmt.Errorf("pcap: truncated IDB option header")
+		}
+		raw := rd.header[:4]
+		if err := readExact(rd.r, raw); err != nil {
+			return fmt.Errorf("pcap: read IDB option header: %w", err)
+		}
+		remaining -= 4
+
+		code := rd.byteOrder.Uint16(raw[0:2])
+		length := uint32(rd.byteOrder.Uint16(raw[2:4]))
+		if code == 0 {
+			if length != 0 {
+				return fmt.Errorf("pcap: invalid IDB end-of-options length %d", length)
+			}
+			if remaining > 0 {
+				if err := discardExact(rd.r, remaining); err != nil {
+					return fmt.Errorf("pcap: skip IDB option padding: %w", err)
+				}
+			}
+			return nil
+		}
+
+		padded := (length + 3) &^ 3
+		if padded > remaining {
+			return fmt.Errorf("pcap: IDB option %d length %d exceeds block body", code, length)
+		}
+		if code == 9 { // if_tsresol
+			if length != 1 {
+				return fmt.Errorf("pcap: invalid if_tsresol length %d", length)
+			}
+			value := rd.header[:1]
+			if err := readExact(rd.r, value); err != nil {
+				return fmt.Errorf("pcap: read if_tsresol: %w", err)
+			}
+			iface.tsResol = value[0]
+			if padded > 1 {
+				if err := discardExact(rd.r, padded-1); err != nil {
+					return fmt.Errorf("pcap: skip if_tsresol padding: %w", err)
+				}
+			}
+		} else if err := discardExact(rd.r, padded); err != nil {
+			return fmt.Errorf("pcap: skip IDB option %d: %w", code, err)
+		}
+		remaining -= padded
 	}
 	return nil
 }
@@ -502,7 +593,10 @@ func (rd *Reader) readPcapngEPB(totalLen uint32, dst *PacketRecord) error {
 	}
 
 	ts64 := (uint64(tsHigh) << 32) | uint64(tsLow)
-	ts := time.Unix(int64(ts64/1_000_000), int64((ts64%1_000_000)*1000))
+	ts, err := pcapngTimestamp(ts64, iface.tsResol)
+	if err != nil {
+		return err
+	}
 	*dst = PacketRecord{
 		Timestamp:  ts,
 		CaptureLen: captureLen,
@@ -511,6 +605,75 @@ func (rd *Reader) readPcapngEPB(totalLen uint32, dst *PacketRecord) error {
 		LinkType:   iface.linkType,
 	}
 	return nil
+}
+
+var pcapngPow10 = [...]uint64{
+	1,
+	10,
+	100,
+	1_000,
+	10_000,
+	100_000,
+	1_000_000,
+	10_000_000,
+	100_000_000,
+	1_000_000_000,
+	10_000_000_000,
+	100_000_000_000,
+	1_000_000_000_000,
+	10_000_000_000_000,
+	100_000_000_000_000,
+	1_000_000_000_000_000,
+	10_000_000_000_000_000,
+	100_000_000_000_000_000,
+	1_000_000_000_000_000_000,
+	10_000_000_000_000_000_000,
+}
+
+func pcapngTimestamp(ticks uint64, resolution byte) (time.Time, error) {
+	const maxInt64 = uint64(1<<63 - 1)
+
+	var sec, nsec uint64
+	exp := int(resolution & 0x7f)
+	if resolution&0x80 == 0 {
+		// Decimal resolution: 10^-exp seconds.
+		var frac uint64
+		if exp < len(pcapngPow10) {
+			scale := pcapngPow10[exp]
+			sec, frac = ticks/scale, ticks%scale
+		} else {
+			frac = ticks
+		}
+		switch {
+		case exp <= 9:
+			nsec = frac * pcapngPow10[9-exp]
+		case exp <= 28:
+			nsec = frac / pcapngPow10[exp-9]
+		}
+	} else {
+		// Binary resolution: 2^-exp seconds.
+		frac := ticks
+		if exp < 64 {
+			sec = ticks >> exp
+			if exp > 0 {
+				frac = ticks & ((uint64(1) << exp) - 1)
+			} else {
+				frac = 0
+			}
+		}
+		if exp > 0 && exp < 128 {
+			hi, lo := bits.Mul64(frac, 1_000_000_000)
+			if exp < 64 {
+				nsec = hi<<(64-exp) | lo>>exp
+			} else {
+				nsec = hi >> (exp - 64)
+			}
+		}
+	}
+	if sec > maxInt64 {
+		return time.Time{}, fmt.Errorf("pcap: timestamp %d seconds exceeds time.Time range", sec)
+	}
+	return time.Unix(int64(sec), int64(nsec)), nil
 }
 
 func (rd *Reader) readPcapngSPB(totalLen uint32, dst *PacketRecord) error {

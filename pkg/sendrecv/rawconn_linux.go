@@ -26,10 +26,9 @@ type RawConn struct {
 // Send transmits raw payload bytes to the target destination IP.
 // Supports both IPv4 and IPv6 destinations.
 //
-// When zero-copy mode is enabled (SetZeroCopy), Send must not be called
-// concurrently from multiple goroutines. The zerocopy completion tracking
-// relies on sequential kernel-side sequence numbers that cannot be
-// synchronized with userspace under concurrent Send calls.
+// When zero-copy mode is enabled (SetZeroCopy), concurrent Send calls are
+// serialized so kernel-side completion sequence numbers stay aligned with
+// userspace tracking.
 func (c *RawConn) Send(data []byte, dst string) error {
 	ip := net.ParseIP(dst)
 	if ip == nil {
@@ -44,15 +43,7 @@ func (c *RawConn) Send(data []byte, dst string) error {
 			Addr: dstIP,
 		}
 
-		flags := 0
-		if c.zeroCopy {
-			flags = msgZeroCopy
-			c.zeroCopyMu.Lock()
-			c.nextSendSeq++
-			c.zeroCopyMu.Unlock()
-		}
-
-		if err := syscall.Sendto(c.fd, data, flags, &addr); err != nil {
+		if err := c.sendTo(data, &addr); err != nil {
 			return fmt.Errorf("rawconn: sendto: %w", err)
 		}
 		return nil
@@ -70,22 +61,33 @@ func (c *RawConn) Send(data []byte, dst string) error {
 		Addr: dstIP,
 	}
 
-	flags := 0
-	if c.zeroCopy {
-		flags = msgZeroCopy
-		c.zeroCopyMu.Lock()
-		c.nextSendSeq++
-		c.zeroCopyMu.Unlock()
-	}
-
-	if err := syscall.Sendto(c.fd, data, flags, &addr); err != nil {
+	if err := c.sendTo(data, &addr); err != nil {
 		return fmt.Errorf("rawconn: sendto IPv6: %w", err)
 	}
 	return nil
 }
 
+func (c *RawConn) sendTo(data []byte, addr syscall.Sockaddr) error {
+	if len(data) == 0 {
+		return syscall.Sendto(c.fd, data, 0, addr)
+	}
+
+	c.zeroCopyMu.Lock()
+	if !c.zeroCopy {
+		c.zeroCopyMu.Unlock()
+		return syscall.Sendto(c.fd, data, 0, addr)
+	}
+	err := syscall.Sendto(c.fd, data, msgZeroCopy, addr)
+	if err == nil {
+		c.nextSendSeq++
+	}
+	c.zeroCopyMu.Unlock()
+	return err
+}
+
 // Recv reads one raw packet payload from the socket, returning the payload bytes,
-// the source IP string, and any error. If the timeout is exceeded, it returns ErrTimeout.
+// the source IP string, and any error. A non-positive timeout waits indefinitely.
+// If a positive timeout is exceeded, it returns ErrTimeout.
 func (c *RawConn) Recv(timeout time.Duration) ([]byte, string, error) {
 	buf := make([]byte, 65536)
 	n, src, err := c.RecvInto(buf, timeout)
@@ -96,10 +98,13 @@ func (c *RawConn) Recv(timeout time.Duration) ([]byte, string, error) {
 }
 
 // RecvInto reads one raw packet payload into the caller-provided buffer.
-// Returns the number of bytes read and the source IP string.
+// Returns the number of bytes read and the source IP string. A non-positive
+// timeout waits indefinitely.
 // The returned data is buf[:n] — valid until the next call or until buf is reused.
 func (c *RawConn) RecvInto(buf []byte, timeout time.Duration) (int, string, error) {
+	flags := 0
 	if timeout > 0 {
+		flags = syscall.MSG_DONTWAIT
 		timeoutMs := int(timeout.Milliseconds())
 		if timeoutMs <= 0 {
 			timeoutMs = 1
@@ -117,7 +122,7 @@ func (c *RawConn) RecvInto(buf []byte, timeout time.Duration) (int, string, erro
 		}
 	}
 
-	n, from, err := syscall.Recvfrom(c.fd, buf, syscall.MSG_DONTWAIT)
+	n, from, err := syscall.Recvfrom(c.fd, buf, flags)
 	if err != nil {
 		if errors.Is(err, syscall.EAGAIN) || errors.Is(err, syscall.EWOULDBLOCK) {
 			return 0, "", fmt.Errorf("%w after %v", ErrTimeout, timeout)
@@ -125,12 +130,17 @@ func (c *RawConn) RecvInto(buf []byte, timeout time.Duration) (int, string, erro
 		return 0, "", fmt.Errorf("rawconn: recvfrom: %w", err)
 	}
 
-	var srcIP string
-	if addr, ok := from.(*syscall.SockaddrInet4); ok {
-		srcIP = net.IP(addr.Addr[:]).String()
-	}
+	return n, sockaddrIP(from), nil
+}
 
-	return n, srcIP, nil
+func sockaddrIP(addr syscall.Sockaddr) string {
+	if addr, ok := addr.(*syscall.SockaddrInet4); ok {
+		return net.IP(addr.Addr[:]).String()
+	}
+	if addr, ok := addr.(*syscall.SockaddrInet6); ok {
+		return net.IP(addr.Addr[:]).String()
+	}
+	return ""
 }
 
 // Close releases the underlying raw socket descriptor.

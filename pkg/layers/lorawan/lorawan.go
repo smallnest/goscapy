@@ -309,8 +309,9 @@ func macCmdPayloadLen(cid uint8) int {
 	}
 }
 
-func init() {
-	packet.RegisterLayer("LoRaWAN", NewLoRaWAN)
-	packet.RegisterLayer("LoRaWANJoinReq", NewLoRaWANJoinReq)
-	packet.RegisterLayer("LoRaWANJoinAccept", NewLoRaWANJoinAccept)
+func Register(r *packet.Registry) error {
+	r.RegisterLayer("LoRaWAN", NewLoRaWAN)
+	r.RegisterLayer("LoRaWANJoinReq", NewLoRaWANJoinReq)
+	r.RegisterLayer("LoRaWANJoinAccept", NewLoRaWANJoinAccept)
+	return nil
 }

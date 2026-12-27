@@ -82,7 +82,7 @@ func (p *Packet) Show2() string {
 	if err != nil {
 		return fmt.Sprintf("<show2 build error: %v>", err)
 	}
-	rebuilt, err := DissectByProto(data, p.layers[0].Proto())
+	rebuilt, err := p.protocols().DissectByProto(data, p.layers[0].Proto())
 	if err != nil {
 		return fmt.Sprintf("<show2 dissect error: %v>", err)
 	}
@@ -93,28 +93,34 @@ func (p *Packet) Show2() string {
 // default values, similar to Scapy's ls("IP"). The protocol must have been
 // registered via RegisterLayer. If proto is empty, Ls returns the sorted list
 // of all registered protocol names (like Scapy's ls() with no argument).
-func Ls(proto string) string {
+func Ls(proto string) string { return defaultRegistry.Ls(proto) }
+
+// Ls inspects a protocol in this registry.
+func (r *Registry) Ls(proto string) string {
 	if proto == "" {
-		names := ListLayers()
+		names := r.ListLayers()
 		return strings.Join(names, "\n")
 	}
-	factory, ok := dissectRegistry.factories[proto]
-	if !ok {
+	spec := r.specs[proto]
+	if spec == nil || spec.factory == nil {
 		return fmt.Sprintf("<unknown protocol %q>", proto)
 	}
-	layer := factory()
+	layer := spec.factory()
 	return layer.Describe()
 }
 
 // FieldNames returns the names of all fields defined for a registered protocol,
 // in wire order. Returns nil if the protocol is unknown. This supports
 // programmatic field introspection (Scapy's fields_desc iteration).
-func FieldNames(proto string) []string {
-	factory, ok := dissectRegistry.factories[proto]
-	if !ok {
+func FieldNames(proto string) []string { return defaultRegistry.FieldNames(proto) }
+
+// FieldNames inspects a protocol in this registry.
+func (r *Registry) FieldNames(proto string) []string {
+	spec := r.specs[proto]
+	if spec == nil || spec.factory == nil {
 		return nil
 	}
-	layer := factory()
+	layer := spec.factory()
 	names := make([]string, 0, len(layer.fields))
 	for _, f := range layer.fields {
 		names = append(names, f.Name())

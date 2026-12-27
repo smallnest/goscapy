@@ -6,6 +6,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/smallnest/goscapy/pkg/packet"
 )
 
 func TestTokenBucketLimiterRate(t *testing.T) {
@@ -53,6 +55,32 @@ func TestInvalidRate(t *testing.T) {
 		if NewTokenBucketLimiter(rate, 1).Wait(t.Context()) == nil {
 			t.Fatal("accepted invalid rate")
 		}
+	}
+}
+
+func TestRateLimitValidation(t *testing.T) {
+	limiter := NewTokenBucketLimiter(1, 1)
+	if err := limiter.Wait(nil); err == nil {
+		t.Fatal("Wait accepted nil context")
+	}
+	pkt := packet.New()
+	if err := SendWithLimiter(nil, pkt, "lo", limiter); err == nil {
+		t.Fatal("SendWithLimiter accepted nil context")
+	}
+	if err := SendWithLimiter(t.Context(), nil, "lo", limiter); err == nil {
+		t.Fatal("SendWithLimiter accepted nil packet")
+	}
+	if err := SendWithLimiter(t.Context(), pkt, "lo", nil); err == nil {
+		t.Fatal("SendWithLimiter accepted nil limiter")
+	}
+	if err := SendpWithLimiter(t.Context(), nil, "lo", limiter); err == nil {
+		t.Fatal("SendpWithLimiter accepted nil packet")
+	}
+	if err := Send(nil, "lo"); err == nil {
+		t.Fatal("Send accepted nil packet")
+	}
+	if err := Sendp(nil, "lo"); err == nil {
+		t.Fatal("Sendp accepted nil packet")
 	}
 }
 

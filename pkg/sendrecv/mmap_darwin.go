@@ -23,6 +23,11 @@ func NewPacketMMAP(iface string) (*PacketMMAP, error) {
 	return nil, ErrNotSupported
 }
 
+// NewPacketMMAPWithRegistry returns ErrNotSupported on macOS.
+func NewPacketMMAPWithRegistry(iface string, registry *packet.Registry) (*PacketMMAP, error) {
+	return nil, ErrNotSupported
+}
+
 // Recv returns ErrNotSupported on macOS.
 func (m *PacketMMAP) Recv(timeout time.Duration) (*packet.Packet, error) {
 	return nil, ErrNotSupported

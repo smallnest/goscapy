@@ -60,25 +60,17 @@ func VRRPVersion(verType uint8) uint8 { return verType >> 4 }
 // VRRPType extracts the 4-bit message type from the ver_type byte.
 func VRRPType(verType uint8) uint8 { return verType & 0x0F }
 
-// vrrpBuildHook computes the VRRP checksum over the full message
-// (header + addresses + any auth data), writing directly into buf.
-func vrrpBuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []byte) (int, error) {
+func finalizeVRRP(pkt *packet.Packet, layerIdx int, upperBytes, buf []byte) error {
 	layer := pkt.Layers()[layerIdx]
 
-	_ = layer.SetUint("chksum", 0)
-	n, err := layer.SerializeInto(buf)
-	if err != nil {
-		return 0, err
-	}
-
-	sum := checksumSum(buf[:n])
+	sum := checksumSum(buf)
 	sum += checksumSum(upperBytes)
 	csum := foldChecksum(sum)
 
 	_ = layer.SetUint("chksum", uint64(csum))
 	buf[6] = byte(csum >> 8)
 	buf[7] = byte(csum)
-	return n, nil
+	return nil
 }
 
 // IPv4Bytes converts a dotted-quad string to 4 bytes, or nil on error.

@@ -67,6 +67,7 @@ type Reassembler struct {
 	groups    map[fragKey]*fragGroup
 	timeout   time.Duration
 	maxGroups int
+	registry  *packet.Registry
 	stopGC    chan struct{}
 	closeOnce sync.Once
 	gcDone    chan struct{}
@@ -87,6 +88,12 @@ func WithTimeout(d time.Duration) Option {
 // WithMaxGroups sets the maximum number of concurrent fragment groups (DoS protection).
 func WithMaxGroups(n int) Option {
 	return func(r *Reassembler) { r.maxGroups = n }
+}
+
+// WithRegistry selects the packet registry used to dissect reassembled
+// payloads. A nil registry uses packet.DefaultRegistry.
+func WithRegistry(registry *packet.Registry) Option {
+	return func(r *Reassembler) { r.registry = registry }
 }
 
 // New creates a Reassembler with the given options.
@@ -127,6 +134,9 @@ func copyIPv4(dst *[4]byte, value any) bool {
 // returned as-is. If it completes a fragment group, the reassembled packet
 // is returned. Otherwise nil is returned (fragment stored, waiting for more).
 func (r *Reassembler) Submit(pkt *packet.Packet) *packet.Packet {
+	if pkt == nil {
+		return nil
+	}
 	ipLayer := pkt.GetLayer("IP")
 	if ipLayer == nil {
 		return pkt
@@ -231,9 +241,13 @@ func (r *Reassembler) buildReassembled(key fragKey, payload []byte) *packet.Pack
 	case layers.IPProtoICMP:
 		proto = "ICMP"
 	}
-	upper, err := packet.DissectByProto(payload, proto)
+	registry := r.registry
+	if registry == nil {
+		registry = packet.DefaultRegistry()
+	}
+	upper, err := registry.DissectByProto(payload, proto)
 	if err != nil {
-		return packet.NewFrom(ip, layers.NewRawWith(payload))
+		return registry.NewFrom(ip, layers.NewRawWith(payload))
 	}
 	return upper.Insert(ip)
 }

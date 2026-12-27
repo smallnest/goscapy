@@ -74,6 +74,15 @@ func TestBasicStreamReassembly(t *testing.T) {
 	}
 }
 
+func TestSubmitNilPacket(t *testing.T) {
+	r := New()
+	defer r.Close()
+	if got := r.Submit(nil); got != nil {
+		t.Fatalf("Submit(nil) = %v, want nil", got)
+	}
+	r.Add(nil)
+}
+
 func TestOutOfOrderSegments(t *testing.T) {
 	r := New()
 	defer r.Close()

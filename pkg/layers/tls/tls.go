@@ -513,6 +513,9 @@ func HandshakeTypeString(ht uint8) string {
 	}
 }
 
-func init() {
-	packet.RegisterLayer("TLS", NewTLS)
+func Register(r *packet.Registry) error {
+	r.RegisterLayer("TLS", NewTLS)
+	r.RegisterHeuristic("TCP", "dport", uint16(443), "TLS")
+	r.RegisterHeuristic("TCP", "sport", uint16(443), "TLS")
+	return nil
 }

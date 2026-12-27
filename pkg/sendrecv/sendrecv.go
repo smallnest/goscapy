@@ -1,6 +1,7 @@
 package sendrecv
 
 import (
+	"context"
 	"errors"
 	"time"
 
@@ -38,14 +39,27 @@ type Receiver interface {
 // OpenReceiver opens a raw-packet receiver on the given interface.
 // The caller must call Close when done.
 func OpenReceiver(iface string) (Receiver, error) {
-	return openReceiver(iface)
+	return openReceiverWithRegistry(iface, nil)
+}
+
+// OpenReceiverWithRegistry opens a receiver that dissects captured frames with
+// registry. A nil registry uses [packet.DefaultRegistry].
+func OpenReceiverWithRegistry(iface string, registry *packet.Registry) (Receiver, error) {
+	return openReceiverWithRegistry(iface, registry)
 }
 
 // OpenFilteredReceiver opens a raw-packet receiver on the given interface
 // with the specified BPF filter applied at the kernel level.
 // Pass nil or empty instructions to capture all packets.
 func OpenFilteredReceiver(iface string, instructions []BPFInstruction) (Receiver, error) {
-	return openFilteredReceiver(iface, instructions)
+	return openFilteredReceiverWithRegistry(iface, instructions, nil)
+}
+
+// OpenFilteredReceiverWithRegistry is like [OpenFilteredReceiver] and
+// dissects captured frames with registry. A nil registry uses
+// [packet.DefaultRegistry].
+func OpenFilteredReceiverWithRegistry(iface string, instructions []BPFInstruction, registry *packet.Registry) (Receiver, error) {
+	return openFilteredReceiverWithRegistry(iface, instructions, registry)
 }
 
 // LoopbackName returns the name of the loopback interface on the current platform
@@ -74,6 +88,9 @@ func NewSender() (Sender, error) {
 // If the packet contains an Ethernet layer, it is skipped during build
 // (BuildFrom(1) is used).
 func Send(pkt *packet.Packet, iface string) error {
+	if pkt == nil {
+		return errors.New("sendrecv: nil packet")
+	}
 	return sendL3(pkt, iface)
 }
 
@@ -81,6 +98,9 @@ func Send(pkt *packet.Packet, iface string) error {
 // The packet must include an Ethernet layer. The entire frame is built
 // and written to the wire.
 func Sendp(pkt *packet.Packet, iface string) error {
+	if pkt == nil {
+		return errors.New("sendrecv: nil packet")
+	}
 	return sendL2(pkt, iface)
 }
 
@@ -96,85 +116,167 @@ func Recv(iface string, timeout time.Duration) (*packet.Packet, error) {
 	return rx.Recv(timeout)
 }
 
-// ---- Internal helpers ----
+// RecvContext receives one packet without taking ownership of rx. A positive
+// timeout limits the whole operation. Cancellation is checked between bounded
+// reads so Close never races with a read on the same file descriptor.
+func RecvContext(ctx context.Context, rx Receiver, timeout time.Duration) (*packet.Packet, error) {
+	if ctx == nil {
+		return nil, errors.New("sendrecv: nil context")
+	}
+	if rx == nil {
+		return nil, errors.New("sendrecv: nil receiver")
+	}
+	var deadline time.Time
+	if timeout > 0 {
+		deadline = time.Now().Add(timeout)
+	}
+	limit := time.Second
+	if ctx.Done() != nil {
+		limit = 100 * time.Millisecond
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		wait := limit
+		last := false
+		if !deadline.IsZero() {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				return nil, ErrTimeout
+			}
+			if ctx.Done() == nil || remaining <= limit {
+				wait = remaining
+				last = true
+			}
+		}
+		if end, ok := ctx.Deadline(); ok {
+			wait = min(wait, max(time.Until(end), time.Microsecond))
+		}
+		p, err := rx.Recv(wait)
+		if err != nil && !errors.Is(err, ErrTimeout) {
+			return nil, err
+		}
+		if cause := ctx.Err(); cause != nil {
+			return nil, cause
+		}
+		if err == nil || last {
+			return p, err
+		}
+	}
+}
 
-// collectResponses reads packets from rx until the deadline, collecting those
-// that match. If match is nil, all packets are collected.
-func collectResponses(rx Receiver, deadline time.Time, match MatchFunc, pkt *packet.Packet) []*packet.Packet {
+func collectFirstResponse(ctx context.Context, rx Receiver, deadline time.Time, match MatchFunc, pkt *packet.Packet) (*packet.Packet, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return nil, nil
+		}
+		resp, err := RecvContext(ctx, rx, remaining)
+		if errors.Is(err, ErrTimeout) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if match == nil || match(pkt, resp) {
+			return resp, nil
+		}
+	}
+}
+
+func collectResponses(ctx context.Context, rx Receiver, deadline time.Time, match MatchFunc, pkt *packet.Packet) ([]*packet.Packet, error) {
 	var responses []*packet.Packet
 	for {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			break
+		resp, err := collectFirstResponse(ctx, rx, deadline, match, pkt)
+		if err != nil || resp == nil {
+			return responses, err
 		}
-		resp, err := rx.Recv(remaining)
-		if err != nil {
-			break
-		}
-		if match == nil || match(pkt, resp) {
-			responses = append(responses, resp)
-		}
+		responses = append(responses, resp)
 	}
-	return responses
 }
 
-// collectFirstResponse reads packets from rx until the deadline, returning the
-// first that matches. Returns nil, false if none found.
-func collectFirstResponse(rx Receiver, deadline time.Time, match MatchFunc, pkt *packet.Packet) (*packet.Packet, bool) {
-	for {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			break
-		}
-		resp, err := rx.Recv(remaining)
-		if err != nil {
-			break
-		}
-		if match == nil || match(pkt, resp) {
-			return resp, true
-		}
-	}
-	return nil, false
+// SendRecvConfig configures [SendRecvWithConfig].
+type SendRecvConfig struct {
+	// Interface is the network interface used for sending and receiving.
+	Interface string
+	// Timeout bounds the response collection window after the packet is sent.
+	Timeout time.Duration
+	// Filter applies a kernel BPF filter before packets reach userspace.
+	Filter []BPFInstruction
+	// Match selects responses. Nil accepts every received packet.
+	Match MatchFunc
+	// L2 sends a complete Ethernet frame instead of an L3 IP packet.
+	L2 bool
+	// FirstOnly stops after the first matching response.
+	FirstOnly bool
+	// Registry dissects received packets. Nil uses packet.DefaultRegistry.
+	Registry *packet.Registry
 }
 
-// sendAndCollect opens a receiver, sends a packet, and collects responses.
-// sendL2 chooses L2 (Sendp) vs L3 (Send). match may be nil to collect all.
-func sendAndCollect(pkt *packet.Packet, sendL2 bool, iface string, timeout time.Duration, filter []BPFInstruction, match MatchFunc, firstOnly bool) (*packet.Packet, *packet.Packet, []*packet.Packet, error) {
-	var rx Receiver
-	var err error
+type exchangeDeps struct {
+	open func(string, []BPFInstruction, *packet.Registry) (Receiver, error)
+	send func(*packet.Packet, string, bool) error
+}
 
-	if len(filter) > 0 {
-		rx, err = OpenFilteredReceiver(iface, filter)
-	} else {
-		rx, err = OpenReceiver(iface)
+func platformExchangeDeps() exchangeDeps {
+	return exchangeDeps{
+		open: openFilteredReceiverWithRegistry,
+		send: func(pkt *packet.Packet, iface string, l2 bool) error {
+			if l2 {
+				return Sendp(pkt, iface)
+			}
+			return Send(pkt, iface)
+		},
 	}
+}
+
+// SendRecvWithConfig sends pkt and collects matching responses until Timeout,
+// completion, or context cancellation. It is the shared implementation behind
+// the SendRecv and Sr families.
+func SendRecvWithConfig(ctx context.Context, pkt *packet.Packet, cfg SendRecvConfig) (*packet.Packet, []*packet.Packet, error) {
+	return sendRecvWithConfig(ctx, pkt, cfg, platformExchangeDeps())
+}
+
+func sendRecvWithConfig(ctx context.Context, pkt *packet.Packet, cfg SendRecvConfig, deps exchangeDeps) (*packet.Packet, []*packet.Packet, error) {
+	if ctx == nil {
+		return nil, nil, errors.New("sendrecv: nil context")
+	}
+	if pkt == nil {
+		return nil, nil, errors.New("sendrecv: nil packet")
+	}
+	if cfg.Interface == "" {
+		return nil, nil, errors.New("sendrecv: interface is required")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+
+	rx, err := deps.open(cfg.Interface, cfg.Filter, cfg.Registry)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
-	defer func() { _ = rx.Close() }()
+	defer func() {
+		_ = rx.Close()
+	}()
 
-	if sendL2 {
-		if err := Sendp(pkt, iface); err != nil {
-			return nil, nil, nil, err
-		}
-	} else {
-		if err := Send(pkt, iface); err != nil {
-			return nil, nil, nil, err
-		}
+	if err := deps.send(pkt, cfg.Interface, cfg.L2); err != nil {
+		return nil, nil, err
 	}
 
-	deadline := time.Now().Add(timeout)
-
-	if firstOnly {
-		first, ok := collectFirstResponse(rx, deadline, match, pkt)
-		if !ok {
-			return pkt, nil, nil, nil
+	deadline := time.Now().Add(cfg.Timeout)
+	if cfg.FirstOnly {
+		resp, err := collectFirstResponse(ctx, rx, deadline, cfg.Match, pkt)
+		if resp == nil {
+			return pkt, nil, err
 		}
-		return pkt, first, nil, nil
+		return pkt, []*packet.Packet{resp}, err
 	}
-
-	responses := collectResponses(rx, deadline, match, pkt)
-	return pkt, nil, responses, nil
+	responses, err := collectResponses(ctx, rx, deadline, cfg.Match, pkt)
+	return pkt, responses, err
 }
 
 // ---- Public SendRecv variants ----
@@ -184,70 +286,113 @@ func sendAndCollect(pkt *packet.Packet, sendL2 bool, iface string, timeout time.
 // missing fast responses (e.g. on loopback).
 // Returns the sent packet and all received response packets.
 func SendRecv(pkt *packet.Packet, iface string, timeout time.Duration) (*packet.Packet, []*packet.Packet, error) {
-	_, _, responses, err := sendAndCollect(pkt, false, iface, timeout, nil, nil, false)
+	_, responses, err := SendRecvWithConfig(context.Background(), pkt, SendRecvConfig{
+		Interface: iface,
+		Timeout:   timeout,
+	})
 	return pkt, responses, err
 }
 
 // SendRecv1 sends a packet at L3 and returns the first response, or nil
 // if no response is received within the timeout.
 func SendRecv1(pkt *packet.Packet, iface string, timeout time.Duration) (*packet.Packet, *packet.Packet, error) {
-	_, first, _, err := sendAndCollect(pkt, false, iface, timeout, nil, nil, true)
-	return pkt, first, err
+	_, responses, err := SendRecvWithConfig(context.Background(), pkt, SendRecvConfig{
+		Interface: iface,
+		Timeout:   timeout,
+		FirstOnly: true,
+	})
+	return pkt, firstResponse(responses), err
 }
 
 // SendRecvFiltered is like SendRecv but applies a BPF filter to the receiver,
 // so only packets matching the filter are captured.
 func SendRecvFiltered(pkt *packet.Packet, iface string, timeout time.Duration, instructions []BPFInstruction) (*packet.Packet, []*packet.Packet, error) {
-	_, _, responses, err := sendAndCollect(pkt, false, iface, timeout, instructions, nil, false)
+	_, responses, err := SendRecvWithConfig(context.Background(), pkt, SendRecvConfig{
+		Interface: iface,
+		Timeout:   timeout,
+		Filter:    instructions,
+	})
 	return pkt, responses, err
 }
 
 // SendRecvFiltered1 is like SendRecv1 but applies a BPF filter.
 func SendRecvFiltered1(pkt *packet.Packet, iface string, timeout time.Duration, instructions []BPFInstruction) (*packet.Packet, *packet.Packet, error) {
-	_, first, _, err := sendAndCollect(pkt, false, iface, timeout, instructions, nil, true)
-	return pkt, first, err
+	_, responses, err := SendRecvWithConfig(context.Background(), pkt, SendRecvConfig{
+		Interface: iface,
+		Timeout:   timeout,
+		Filter:    instructions,
+		FirstOnly: true,
+	})
+	return pkt, firstResponse(responses), err
 }
 
 // Sr sends a packet at L3 and collects matching response packets.
 // It uses the provided MatchFunc (or DefaultMatch if nil) to match responses
 // against the sent packet, mimicking Scapy's sr() function.
 func Sr(pkt *packet.Packet, iface string, timeout time.Duration, match MatchFunc) (*packet.Packet, []*packet.Packet, error) {
-	if match == nil {
+	if match == nil && pkt != nil {
 		match = DefaultMatch(pkt)
 	}
-	_, _, responses, err := sendAndCollect(pkt, false, iface, timeout, nil, match, false)
+	_, responses, err := SendRecvWithConfig(context.Background(), pkt, SendRecvConfig{
+		Interface: iface,
+		Timeout:   timeout,
+		Match:     match,
+	})
 	return pkt, responses, err
 }
 
 // Sr1 sends a packet at L3 and returns the first matching response.
 // It mimics Scapy's sr1() function. If match is nil, DefaultMatch is used.
 func Sr1(pkt *packet.Packet, iface string, timeout time.Duration, match MatchFunc) (*packet.Packet, *packet.Packet, error) {
-	if match == nil {
+	if match == nil && pkt != nil {
 		match = DefaultMatch(pkt)
 	}
-	_, first, _, err := sendAndCollect(pkt, false, iface, timeout, nil, match, true)
-	return pkt, first, err
+	_, responses, err := SendRecvWithConfig(context.Background(), pkt, SendRecvConfig{
+		Interface: iface,
+		Timeout:   timeout,
+		Match:     match,
+		FirstOnly: true,
+	})
+	return pkt, firstResponse(responses), err
 }
 
 // Srp sends a packet at L2 and collects matching response packets.
 // It uses the provided MatchFunc (or DefaultMatch if nil) to match responses
 // against the sent packet, mimicking Scapy's srp() function.
 func Srp(pkt *packet.Packet, iface string, timeout time.Duration, match MatchFunc) (*packet.Packet, []*packet.Packet, error) {
-	if match == nil {
+	if match == nil && pkt != nil {
 		match = DefaultMatch(pkt)
 	}
-	_, _, responses, err := sendAndCollect(pkt, true, iface, timeout, nil, match, false)
+	_, responses, err := SendRecvWithConfig(context.Background(), pkt, SendRecvConfig{
+		Interface: iface,
+		Timeout:   timeout,
+		Match:     match,
+		L2:        true,
+	})
 	return pkt, responses, err
 }
 
 // Srp1 sends a packet at L2 and returns the first matching response.
 // It mimics Scapy's srp1() function. If match is nil, DefaultMatch is used.
 func Srp1(pkt *packet.Packet, iface string, timeout time.Duration, match MatchFunc) (*packet.Packet, *packet.Packet, error) {
-	if match == nil {
+	if match == nil && pkt != nil {
 		match = DefaultMatch(pkt)
 	}
-	_, first, _, err := sendAndCollect(pkt, true, iface, timeout, nil, match, true)
-	return pkt, first, err
+	_, responses, err := SendRecvWithConfig(context.Background(), pkt, SendRecvConfig{
+		Interface: iface,
+		Timeout:   timeout,
+		Match:     match,
+		L2:        true,
+		FirstOnly: true,
+	})
+	return pkt, firstResponse(responses), err
+}
+
+func firstResponse(responses []*packet.Packet) *packet.Packet {
+	if len(responses) == 0 {
+		return nil
+	}
+	return responses[0]
 }
 
 // Platform-specific implementations are provided in:
@@ -256,8 +401,8 @@ func Srp1(pkt *packet.Packet, iface string, timeout time.Duration, match MatchFu
 //
 // Each platform file must implement:
 //
-//	openReceiver(iface string) (Receiver, error)
-//	openFilteredReceiver(iface string, instructions []BPFInstruction) (Receiver, error)
+//	openReceiverWithRegistry(iface string, registry *packet.Registry) (Receiver, error)
+//	openFilteredReceiverWithRegistry(iface string, instructions []BPFInstruction, registry *packet.Registry) (Receiver, error)
 //	sendL3(pkt *packet.Packet, iface string) error
 //	sendL2(pkt *packet.Packet, iface string) error
 //	loopbackName() string

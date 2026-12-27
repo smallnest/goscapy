@@ -47,18 +47,18 @@ func IPFlags(frag uint16) uint8 { return uint8(frag >> 13) }
 // IPFragOffset extracts the 13-bit fragment offset from the frag short.
 func IPFragOffset(frag uint16) uint16 { return frag & 0x1FFF }
 
-// ipBuildHook is called during Packet.Build() for IP layers.
-// It auto-computes the total length and header checksum, writing directly into buf.
-func ipBuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []byte) (int, error) {
-	layer := pkt.Layers()[layerIdx]
-
+func prepareIP(layer *packet.Layer) error {
 	// Default src to 0.0.0.0 if unset so the kernel fills in the real source.
-	if v, _ := layer.Get("src"); v == nil {
-		_ = layer.Set("src", "0.0.0.0")
-	} else if ip, ok := v.(net.IP); ok && len(ip) == 0 {
-		_ = layer.Set("src", "0.0.0.0")
+	v, _ := layer.Get("src")
+	if ip, ok := v.(net.IP); v == nil || (ok && len(ip) == 0) {
+		return layer.Set("src", "0.0.0.0")
 	}
 
+	return nil
+}
+
+func ipBuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []byte) (int, error) {
+	layer := pkt.Layers()[layerIdx]
 	// Compute total length: header size + upper layer bytes.
 	verihl, _ := layer.Get("verihl")
 	headerSize := int(verihl.(uint8)&0x0F) * 4
@@ -68,16 +68,15 @@ func ipBuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []byte
 	totalLen := uint16(headerSize + len(upperBytes))
 	_ = layer.SetUint("len", uint64(totalLen))
 
-	// Serialize with zero checksum into buf.
-	_ = layer.SetUint("chksum", 0)
-	n, err := layer.SerializeInto(buf)
-	if err != nil {
-		return 0, err
-	}
+	return encodeChecksum(pkt, layerIdx, upperBytes, buf)
+}
 
-	csum := IPChecksum(buf[:n])
+func finalizeIP(pkt *packet.Packet, layerIdx int, upperBytes, buf []byte) error {
+	layer := pkt.Layers()[layerIdx]
+
+	csum := IPChecksum(buf)
 	_ = layer.SetUint("chksum", uint64(csum))
 	buf[10] = byte(csum >> 8)
 	buf[11] = byte(csum)
-	return n, nil
+	return nil
 }

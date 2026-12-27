@@ -170,6 +170,9 @@ func (r *Reassembler) Submit(pkt *packet.Packet) *TCPStream {
 func (r *Reassembler) Add(pkt *packet.Packet) { r.submit(pkt, false) }
 
 func (r *Reassembler) submit(pkt *packet.Packet, snapshot bool) *TCPStream {
+	if pkt == nil {
+		return nil
+	}
 	tcp := pkt.GetLayer("TCP")
 	if tcp == nil {
 		return nil

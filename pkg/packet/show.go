@@ -52,8 +52,16 @@ func (p *Packet) Summary() string {
 // ListLayers returns the names of all registered layer protocols,
 // sorted alphabetically.
 func ListLayers() []string {
-	names := make([]string, 0, len(dissectRegistry.factories))
-	for name := range dissectRegistry.factories {
+	return defaultRegistry.ListLayers()
+}
+
+// ListLayers returns sorted protocol names with registered factories.
+func (r *Registry) ListLayers() []string {
+	names := make([]string, 0, len(r.specs))
+	for name, spec := range r.specs {
+		if spec.factory == nil {
+			continue
+		}
 		names = append(names, name)
 	}
 	sort.Strings(names)

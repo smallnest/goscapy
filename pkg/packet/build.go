@@ -1,34 +1,33 @@
 package packet
 
-// BuildHook is called during Packet.Build() for each layer that has a
-// registered hook matching its protocol name.
-//
-// Parameters:
-//   - pkt:       the full packet being built
-//   - layerIdx:  index of this layer within pkt.Layers()
-//   - upperBytes: concatenated bytes of all layers above this one (already serialized)
-//   - buf:        pre-sized buffer for this layer's serialized output
-//
-// The hook should set derived field values (length, checksum, etc.) on the layer,
-// then serialize directly into buf. Returns the number of bytes written.
-type BuildHook func(pkt *Packet, layerIdx int, upperBytes []byte, buf []byte) (int, error)
+// BuildHook writes a layer into buf and returns the number of bytes written.
+// Hooks run from lower to upper layers after ordinary layers have been encoded.
+// upperBytes has its final length but may still contain unencoded headers.
+type BuildHook func(pkt *Packet, layerIdx int, upperBytes, buf []byte) (int, error)
 
-// buildHooks maps protocol names to their BuildHook functions.
-// Must be populated during init() only; read-only after program startup.
-// Not safe for concurrent writes.
-var buildHooks map[string]BuildHook
-
-func init() {
-	buildHooks = make(map[string]BuildHook)
+// BuildHooks describes the optional stages of a protocol's build process.
+type BuildHooks struct {
+	// Prepare sets defaults after binding, before any layer is sized.
+	Prepare func(*Layer) error
+	// Encode replaces ordinary field serialization for this layer.
+	Encode BuildHook
+	// Finalize patches the encoded header after the payload is complete.
+	// It must leave the payload and the header length unchanged.
+	Finalize func(pkt *Packet, layerIdx int, payload, header []byte) error
 }
 
-// RegisterBuildHook registers a build hook for the given protocol name.
-// Must be called during init() only; not safe for concurrent use after startup.
-func RegisterBuildHook(proto string, hook BuildHook) {
-	buildHooks[proto] = hook
+// RegisterBuildHook replaces the protocol's build stages with a legacy encoder.
+func RegisterBuildHook(proto string, hook BuildHook) { defaultRegistry.RegisterBuildHook(proto, hook) }
+
+// RegisterBuildHook configures this registry only. See [RegisterBuildHook].
+func (r *Registry) RegisterBuildHook(proto string, hook BuildHook) {
+	r.RegisterBuildHooks(proto, BuildHooks{Encode: hook})
 }
 
-// lookupBuildHook returns the registered hook for proto, or nil.
-func lookupBuildHook(proto string) BuildHook {
-	return buildHooks[proto]
+// RegisterBuildHooks replaces the protocol's build stages during initialization.
+func RegisterBuildHooks(proto string, hooks BuildHooks) {
+	defaultRegistry.RegisterBuildHooks(proto, hooks)
 }
+
+// RegisterBuildHooks configures this registry only. See [RegisterBuildHooks].
+func (r *Registry) RegisterBuildHooks(proto string, hooks BuildHooks) { r.specFor(proto).build = hooks }

@@ -1,6 +1,7 @@
 package packet
 
 import (
+	"bytes"
 	"fmt"
 	"net"
 	"testing"
@@ -148,51 +149,56 @@ func TestParseFieldsExtraData(t *testing.T) {
 }
 
 func TestRegisterHeuristic(t *testing.T) {
+	r := NewRegistry()
 	// Register a heuristic for a test protocol.
-	RegisterHeuristic("TestLower", "type", uint16(0x9999), "TestUpper")
+	r.RegisterHeuristic("TestLower", "type", uint16(0x9999), "TestUpper")
 
-	defer delete(dissectRegistry.nextLayer, "TestLower")
 	l := NewLayer("TestLower", []fields.Field{fields.NewShortField("type", 0x9999)})
-	if got := resolveNextLayer("TestLower", l); got != "TestUpper" {
+	if got := resolveNextLayerSpec(r.specs["TestLower"], l); got != "TestUpper" {
 		t.Fatalf("got %q", got)
 	}
 }
 
 func TestRegisterHeuristicMultipleValues(t *testing.T) {
-	defer delete(dissectRegistry.nextLayer, "MultiProto")
+	r := NewRegistry()
 	l := NewLayer("MultiProto", []fields.Field{fields.NewShortField("port", 80)})
-	RegisterHeuristic("MultiProto", "port", uint16(80), "HTTP")
-	RegisterHeuristic("MultiProto", "port", uint16(443), "HTTPS")
+	r.RegisterHeuristic("MultiProto", "port", uint16(80), "HTTP")
+	r.RegisterHeuristic("MultiProto", "port", uint16(443), "HTTPS")
 	for port, want := range map[uint16]string{80: "HTTP", 443: "HTTPS"} {
 		_ = l.Set("port", port)
-		if got := resolveNextLayer("MultiProto", l); got != want {
+		if got := resolveNextLayerSpec(r.specs["MultiProto"], l); got != want {
 			t.Errorf("port %d got %q want %q", port, got, want)
 		}
 	}
 }
 
 func TestRegisterTunnelPayload(t *testing.T) {
-	RegisterTunnelPayload("TunnelProto", "InnerProto")
-
-	inner, ok := dissectRegistry.tunnelPayload["TunnelProto"]
-	if !ok || inner != "InnerProto" {
-		t.Errorf("tunnelPayload: ok=%v, inner=%q", ok, inner)
+	r := NewRegistry()
+	for _, name := range []string{"TunnelProto", "InnerProto"} {
+		r.RegisterLayer(name, func() *Layer { return NewLayer(name, []fields.Field{fields.NewByteField("id", 0)}) })
 	}
-
-	delete(dissectRegistry.tunnelPayload, "TunnelProto")
+	r.RegisterTunnelPayload("TunnelProto", "InnerProto")
+	pkt, err := r.DissectByProto([]byte{1, 2, 3}, "TunnelProto")
+	if err != nil || pkt.String() != "TunnelProto / InnerProto / Raw" {
+		t.Fatal(pkt, err)
+	}
+	if got, err := pkt.Build(); err != nil || !bytes.Equal(got, []byte{1, 2, 3}) {
+		t.Fatal(got, err)
+	}
 }
 
 func TestRegisterDissector(t *testing.T) {
+	r := NewRegistry()
 	called := false
 	fn := func(data []byte) (string, int, error) {
 		called = true
 		return "TestProto", 0, nil
 	}
-	RegisterDissector("TestProto", fn)
+	r.RegisterDissector("TestProto", fn)
 
-	d, ok := dissectRegistry.dissectors["TestProto"]
-	if !ok {
-		t.Errorf("%s.dissectors[%q]: expected true", "dissectRegistry", "TestProto")
+	d := r.Dissector("TestProto")
+	if d == nil {
+		t.Fatal("missing detector")
 	}
 	proto, skip, err := d([]byte{1, 2, 3})
 	if err != nil || proto != "TestProto" || skip != 0 {
@@ -201,18 +207,17 @@ func TestRegisterDissector(t *testing.T) {
 	if !called {
 		t.Error("DissectorFunc: not called")
 	}
-
-	delete(dissectRegistry.dissectors, "TestProto")
 }
 
 func TestDissectByProto(t *testing.T) {
+	r := NewRegistry()
 	// Register a simple layer and its dissector.
-	RegisterLayer("StartLayer", func() *Layer {
+	r.RegisterLayer("StartLayer", func() *Layer {
 		return NewLayer("StartLayer", []fields.Field{
 			fields.NewByteField("x", 0),
 		})
 	})
-	RegisterDissector("StartLayer", func(data []byte) (string, int, error) {
+	r.RegisterDissector("StartLayer", func(data []byte) (string, int, error) {
 		if len(data) < 1 {
 			return "", 0, fmt.Errorf("too short")
 		}
@@ -220,7 +225,7 @@ func TestDissectByProto(t *testing.T) {
 	})
 
 	raw := []byte{0x42, 0xFF, 0xFF} // 1 byte for StartLayer + 2 extra → Raw
-	pkt, err := DissectByProto(raw, "StartLayer")
+	pkt, err := r.DissectByProto(raw, "StartLayer")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,10 +239,6 @@ func TestDissectByProto(t *testing.T) {
 	if !pkt.HasLayer("Raw") {
 		t.Error("missing Raw layer for extra bytes")
 	}
-
-	// Clean up.
-	delete(dissectRegistry.factories, "StartLayer")
-	delete(dissectRegistry.dissectors, "StartLayer")
 }
 
 func TestDissectByProtoUnknownProtocol(t *testing.T) {
@@ -255,36 +256,30 @@ func TestDissectByProtoEmptyInput(t *testing.T) {
 }
 
 func TestMaxTunnelDepth(t *testing.T) {
+	r := NewRegistry()
 	// Register two layers that reference each other in a tunnel loop.
-	RegisterLayer("LoopA", func() *Layer {
+	r.RegisterLayer("LoopA", func() *Layer {
 		return NewLayer("LoopA", []fields.Field{
 			fields.NewByteField("x", 0),
 		})
 	})
-	RegisterLayer("LoopB", func() *Layer {
+	r.RegisterLayer("LoopB", func() *Layer {
 		return NewLayer("LoopB", []fields.Field{
 			fields.NewByteField("y", 0),
 		})
 	})
-	RegisterTunnelPayload("LoopA", "LoopB")
-	RegisterTunnelPayload("LoopB", "LoopA")
+	r.RegisterTunnelPayload("LoopA", "LoopB")
+	r.RegisterTunnelPayload("LoopB", "LoopA")
 
-	RegisterDissector("LoopA", func(data []byte) (string, int, error) {
+	r.RegisterDissector("LoopA", func(data []byte) (string, int, error) {
 		return "LoopA", 0, nil
 	})
 
 	// This should fail with max tunnel depth exceeded.
-	_, err := DissectByProto([]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, "LoopA")
+	_, err := r.DissectByProto([]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, "LoopA")
 	if err == nil {
 		t.Fatal("expected error for max tunnel depth exceeded")
 	}
-
-	// Clean up.
-	delete(dissectRegistry.factories, "LoopA")
-	delete(dissectRegistry.factories, "LoopB")
-	delete(dissectRegistry.tunnelPayload, "LoopA")
-	delete(dissectRegistry.tunnelPayload, "LoopB")
-	delete(dissectRegistry.dissectors, "LoopA")
 }
 
 func TestToUint64(t *testing.T) {
@@ -362,10 +357,11 @@ func TestParseFieldsConditional(t *testing.T) {
 }
 
 func TestIndependentHeuristicFields(t *testing.T) {
+	r := NewRegistry()
 	const proto = "DualPortTest"
-	defer delete(dissectRegistry.nextLayer, proto)
-	RegisterHeuristic(proto, "dport", uint16(10), "Destination")
-	RegisterHeuristic(proto, "sport", uint16(20), "Source")
+
+	r.RegisterHeuristic(proto, "dport", uint16(10), "Destination")
+	r.RegisterHeuristic(proto, "sport", uint16(20), "Source")
 	l := NewLayer(proto, []fields.Field{fields.NewShortField("dport", 0), fields.NewShortField("sport", 0)})
 	for _, tc := range []struct {
 		src, dst uint16
@@ -373,17 +369,18 @@ func TestIndependentHeuristicFields(t *testing.T) {
 	}{{0, 10, "Destination"}, {20, 0, "Source"}, {10, 20, ""}, {20, 10, "Destination"}} {
 		_ = l.Set("sport", tc.src)
 		_ = l.Set("dport", tc.dst)
-		if got := resolveNextLayer(proto, l); got != tc.want {
+		if got := resolveNextLayerSpec(r.specs[proto], l); got != tc.want {
 			t.Errorf("%d -> %d: got %q, want %q", tc.src, tc.dst, got, tc.want)
 		}
 	}
 }
 
 func TestDissectRequiresProgress(t *testing.T) {
+	r := NewRegistry()
 	const proto = "NoProgress"
-	RegisterLayer(proto, func() *Layer { return NewLayer(proto, nil) })
-	defer delete(dissectRegistry.factories, proto)
-	if _, err := DissectByProto([]byte{1}, proto); err == nil {
+	r.RegisterLayer(proto, func() *Layer { return NewLayer(proto, nil) })
+
+	if _, err := r.DissectByProto([]byte{1}, proto); err == nil {
 		t.Fatal("zero-length layer accepted")
 	}
 }

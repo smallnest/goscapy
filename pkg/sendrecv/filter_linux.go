@@ -7,10 +7,13 @@ import (
 	"runtime"
 	"syscall"
 	"unsafe"
+
+	"github.com/smallnest/goscapy/pkg/packet"
 )
 
-// openFilteredReceiver opens an AF_PACKET receiver with an optional kernel-level BPF filter.
-func openFilteredReceiver(iface string, instructions []BPFInstruction) (Receiver, error) {
+// openFilteredReceiverWithRegistry opens an AF_PACKET receiver with an
+// optional kernel-level BPF filter and packet registry.
+func openFilteredReceiverWithRegistry(iface string, instructions []BPFInstruction, registry *packet.Registry) (Receiver, error) {
 	ifaceObj, err := lookupInterface(iface)
 	if err != nil {
 		return nil, err
@@ -38,7 +41,11 @@ func openFilteredReceiver(iface string, instructions []BPFInstruction) (Receiver
 		return nil, fmt.Errorf("sendrecv: AF_PACKET bind: %w", err)
 	}
 
-	return &afPacketReceiver{fd: fd, iface: iface}, nil
+	return &afPacketReceiver{fd: fd, iface: iface, registry: registry}, nil
+}
+
+func openReceiverWithRegistry(iface string, registry *packet.Registry) (Receiver, error) {
+	return openFilteredReceiverWithRegistry(iface, nil, registry)
 }
 
 // applyPacketFilter attaches a classic BPF program to the AF_PACKET socket

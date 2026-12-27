@@ -8,6 +8,7 @@ import (
 )
 
 func TestRegisterBuildHook(t *testing.T) {
+	r := NewRegistry()
 	called := false
 	hook := func(pkt *Packet, layerIdx int, upperBytes []byte, buf []byte) (int, error) {
 		called = true
@@ -15,27 +16,11 @@ func TestRegisterBuildHook(t *testing.T) {
 	}
 
 	// Register a hook for a test protocol.
-	RegisterBuildHook("TestProto", hook)
+	r.RegisterBuildHook("TestProto", hook)
 
-	// Verify it can be looked up.
-	h := lookupBuildHook("TestProto")
-	if h == nil {
-		t.Fatal("lookupBuildHook(TestProto) returned nil")
+	if _, err := r.NewFrom(NewLayer("TestProto", nil)).Build(); err != nil || !called {
+		t.Fatal(called, err)
 	}
-
-	// Call it to verify it's the right hook.
-	_, _ = h(nil, 0, nil, nil)
-	if !called {
-		t.Error("BuildHook: not called")
-	}
-
-	// Non-existent protocol should return nil.
-	if lookupBuildHook("NoSuchProto") != nil {
-		t.Error("expected nil for unregistered protocol")
-	}
-
-	// Clean up to avoid polluting other tests.
-	delete(buildHooks, "TestProto")
 }
 
 func TestSerializeFieldsBasic(t *testing.T) {
@@ -302,16 +287,17 @@ func TestBuildIntoMatchesBuild(t *testing.T) {
 }
 
 func TestBuildIntoBounds(t *testing.T) {
+	r := NewRegistry()
 	const proto = "TestBounds"
-	RegisterBuildHook(proto, func(_ *Packet, index int, upper, buf []byte) (int, error) {
+	r.RegisterBuildHook(proto, func(_ *Packet, index int, upper, buf []byte) (int, error) {
 		if index != 1 || len(buf) != 1 || !bytes.Equal(upper, []byte{0x22, 0x33}) {
 			t.Fatalf("hook index %d, size %d, upper %x", index, len(buf), upper)
 		}
 		buf[0] = 0x11
 		return 1, nil
 	})
-	t.Cleanup(func() { delete(buildHooks, proto) })
-	p := NewFrom(
+
+	p := r.NewFrom(
 		NewLayer("Skipped", []fields.Field{fields.NewByteField("a", 0x99)}),
 		NewLayer(proto, []fields.Field{fields.NewByteField("b", 0)}),
 		NewLayer("Payload", []fields.Field{fields.NewShortField("c", 0x2233)}),
@@ -340,18 +326,19 @@ func TestBuildIntoBounds(t *testing.T) {
 }
 
 func TestBuildHookDependencies(t *testing.T) {
+	r := NewRegistry()
 	const lower, upper = "TestLower", "TestUpper"
-	RegisterBuildHook(lower, func(pkt *Packet, i int, _, buf []byte) (int, error) {
+	r.RegisterBuildHook(lower, func(pkt *Packet, i int, _, buf []byte) (int, error) {
 		buf[0] = 0x5a
 		return 1, pkt.Layers()[i].Set("derived", buf[0])
 	})
-	RegisterBuildHook(upper, func(pkt *Packet, i int, _, buf []byte) (int, error) {
+	r.RegisterBuildHook(upper, func(pkt *Packet, i int, _, buf []byte) (int, error) {
 		v, _ := pkt.Layers()[i-1].Get("derived")
 		buf[0] = v.(uint8)
 		return 1, nil
 	})
-	t.Cleanup(func() { delete(buildHooks, lower); delete(buildHooks, upper) })
-	p := NewFrom(NewLayer(lower, []fields.Field{fields.NewByteField("derived", 0)}),
+
+	p := r.NewFrom(NewLayer(lower, []fields.Field{fields.NewByteField("derived", 0)}),
 		NewLayer(upper, []fields.Field{fields.NewByteField("value", 0)}))
 	if got, err := p.Build(); err != nil || !bytes.Equal(got, []byte{0x5a, 0x5a}) {
 		t.Fatalf("upper hook did not see derived field: %x, %v", got, err)

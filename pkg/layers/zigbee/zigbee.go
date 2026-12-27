@@ -466,8 +466,9 @@ func zclDataTypeSize(dt uint8) int {
 	}
 }
 
-func init() {
-	packet.RegisterLayer("ZigbeeNWK", NewZigbeeNWK)
-	packet.RegisterLayer("ZigbeeAPS", NewZigbeeAPS)
-	packet.RegisterLayer("ZigbeeCluster", NewZigbeeCluster)
+func Register(r *packet.Registry) error {
+	r.RegisterLayer("ZigbeeNWK", NewZigbeeNWK)
+	r.RegisterLayer("ZigbeeAPS", NewZigbeeAPS)
+	r.RegisterLayer("ZigbeeCluster", NewZigbeeCluster)
+	return nil
 }

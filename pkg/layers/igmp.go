@@ -1,6 +1,8 @@
 package layers
 
 import (
+	"net"
+
 	"github.com/smallnest/goscapy/pkg/fields"
 	"github.com/smallnest/goscapy/pkg/packet"
 )
@@ -44,28 +46,25 @@ func NewIGMPWith(msgType uint8, groupAddr string) *packet.Layer {
 	return l
 }
 
-// igmpBuildHook computes the IGMP checksum over the full message
-// (header + any trailing payload), writing directly into buf.
-func igmpBuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []byte) (int, error) {
+func prepareIGMP(layer *packet.Layer) error {
+	// Default group address to 0.0.0.0 if unset.
+	v, _ := layer.Get("gaddr")
+	if ip, ok := v.(net.IP); v == nil || (ok && len(ip) == 0) {
+		return layer.Set("gaddr", "0.0.0.0")
+	}
+
+	return nil
+}
+
+func finalizeIGMP(pkt *packet.Packet, layerIdx int, upperBytes, buf []byte) error {
 	layer := pkt.Layers()[layerIdx]
 
-	// Default group address to 0.0.0.0 if unset.
-	if v, _ := layer.Get("gaddr"); v == nil {
-		_ = layer.Set("gaddr", "0.0.0.0")
-	}
-
-	_ = layer.SetUint("chksum", 0)
-	n, err := layer.SerializeInto(buf)
-	if err != nil {
-		return 0, err
-	}
-
-	sum := checksumSum(buf[:n])
+	sum := checksumSum(buf)
 	sum += checksumSum(upperBytes)
 	csum := foldChecksum(sum)
 
 	_ = layer.SetUint("chksum", uint64(csum))
 	buf[2] = byte(csum >> 8)
 	buf[3] = byte(csum)
-	return n, nil
+	return nil
 }

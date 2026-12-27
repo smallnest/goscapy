@@ -10,7 +10,8 @@ import (
 // Packet is a stack of protocol layers forming a complete network packet.
 // Layers are ordered from lowest (e.g. Ethernet) to highest (e.g. TCP + payload).
 type Packet struct {
-	layers []*Layer
+	registry *Registry
+	layers   []*Layer
 }
 
 // New creates an empty packet.
@@ -20,7 +21,26 @@ func New() *Packet {
 
 // NewFrom creates a packet initialized with the given layers.
 func NewFrom(layers ...*Layer) *Packet {
-	return &Packet{layers: layers}
+	return defaultRegistry.NewFrom(layers...)
+}
+
+// NewFrom binds subsequent Sync, Build and Show2 calls to r.
+func (r *Registry) NewFrom(layers ...*Layer) *Packet { return &Packet{registry: r, layers: layers} }
+
+func (p *Packet) protocols() *Registry {
+	if p.registry != nil {
+		return p.registry
+	}
+	return defaultRegistry
+}
+
+// Registry returns the protocol registry bound to p. Packets created with
+// [New] or [NewFrom] use [DefaultRegistry].
+func (p *Packet) Registry() *Registry {
+	if p == nil {
+		return nil
+	}
+	return p.protocols()
 }
 
 // Layers returns the packet's layers.
@@ -140,9 +160,10 @@ func (p *Packet) String() string {
 	return b.String()
 }
 
-// Copy returns a shallow copy of the packet (shares layer objects).
+// Copy returns a shallow copy of the packet (shares layer objects). Use
+// DeepCopy when layers or their mutable field values will be modified.
 func (p *Packet) Copy() *Packet {
-	cp := &Packet{layers: make([]*Layer, len(p.layers))}
+	cp := &Packet{registry: p.registry, layers: make([]*Layer, len(p.layers))}
 	copy(cp.layers, p.layers)
 	return cp
 }
@@ -152,7 +173,7 @@ func (p *Packet) Copy() *Packet {
 // to keep lower-layer protocol type fields consistent.
 func (p *Packet) Sync() {
 	for i := range len(p.layers) - 1 {
-		applyBindings(p.layers[i], p.layers[i+1])
+		p.protocols().applyBindings(p.layers[i], p.layers[i+1])
 	}
 }
 
@@ -209,20 +230,32 @@ func (p *Packet) buildFrom(startIdx int, buf []byte, reuseBuf bool) ([]byte, err
 	p.Sync()
 	n := len(p.layers)
 
-	// Phase 1: Compute layer offsets and total wire size.
-	var inlineOffsets [8]int
-	var layerOff []int
-	if n < len(inlineOffsets) {
-		layerOff = inlineOffsets[:n+1]
-	} else {
-		layerOff = make([]int, n+1)
+	type buildStep struct {
+		start, end int
+		hooks      *BuildHooks
+	}
+	var inline [8]buildStep
+	steps := inline[:]
+	if n > len(steps) {
+		steps = make([]buildStep, n)
+	}
+	for i := startIdx; i < n; i++ {
+		l := p.layers[i]
+		if spec := p.protocols().specs[l.proto]; spec != nil {
+			steps[i].hooks = &spec.build
+			if prepare := spec.build.Prepare; prepare != nil {
+				if err := prepare(l); err != nil {
+					return nil, fmt.Errorf("packet: prepare %s: %w", l.proto, err)
+				}
+			}
+		}
 	}
 	total := 0
 	for i := startIdx; i < n; i++ {
-		layerOff[i] = total
+		steps[i].start = total
 		total += p.layers[i].WireSize()
+		steps[i].end = total
 	}
-	layerOff[n] = total
 
 	if reuseBuf {
 		if cap(buf) < total {
@@ -233,32 +266,38 @@ func (p *Packet) buildFrom(startIdx int, buf []byte, reuseBuf bool) ([]byte, err
 		buf = make([]byte, total)
 	}
 
-	// Phase 2: Serialize non-hooked layers bottom-to-top so upper bytes are available.
+	// Ordinary payloads must be available to legacy encoders.
 	for i := startIdx; i < n; i++ {
-		if lookupBuildHook(p.layers[i].Proto()) == nil {
-			_, err := p.layers[i].SerializeInto(buf[layerOff[i]:layerOff[i+1]])
-			if err != nil {
-				return nil, err
-			}
-		}
-	}
-
-	// Phase 3: Run build hooks bottom-to-top, writing into reserved space.
-	for i := startIdx; i < n; i++ {
-		hook := lookupBuildHook(p.layers[i].Proto())
-		if hook == nil {
+		step := steps[i]
+		if step.hooks != nil && step.hooks.Encode != nil {
 			continue
 		}
-		layerSize := layerOff[i+1] - layerOff[i]
-		upper := buf[layerOff[i+1]:total]
-		written, err := hook(p, i, upper, buf[layerOff[i]:layerOff[i+1]])
-		if err != nil {
-			return nil, fmt.Errorf("packet: build hook for %s: %w", p.layers[i].Proto(), err)
-		}
-		if written != layerSize {
-			return nil, fmt.Errorf("packet: build hook for %s wrote %d bytes, expected %d", p.layers[i].Proto(), written, layerSize)
+		if _, err := p.layers[i].SerializeInto(buf[step.start:step.end:step.end]); err != nil {
+			return nil, err
 		}
 	}
-
+	for i := startIdx; i < n; i++ {
+		step := steps[i]
+		if step.hooks == nil || step.hooks.Encode == nil {
+			continue
+		}
+		header := buf[step.start:step.end:step.end]
+		written, err := step.hooks.Encode(p, i, buf[step.end:total:total], header)
+		if err != nil {
+			return nil, fmt.Errorf("packet: build hook for %s: %w", p.layers[i].proto, err)
+		}
+		if written != len(header) {
+			return nil, fmt.Errorf("packet: build hook for %s wrote %d bytes, expected %d", p.layers[i].proto, written, len(header))
+		}
+	}
+	for i := n - 1; i >= startIdx; i-- {
+		step := steps[i]
+		if step.hooks == nil || step.hooks.Finalize == nil {
+			continue
+		}
+		if err := step.hooks.Finalize(p, i, buf[step.end:total:total], buf[step.start:step.end:step.end]); err != nil {
+			return nil, fmt.Errorf("packet: finalize %s: %w", p.layers[i].proto, err)
+		}
+	}
 	return buf, nil
 }

@@ -370,9 +370,10 @@ func ATTOpcodeString(op uint8) string {
 	}
 }
 
-func init() {
-	packet.RegisterLayer("HCI", NewHCI)
-	packet.RegisterLayer("L2CAP", NewL2CAP)
-	packet.RegisterLayer("ATT", NewATT)
-	packet.RegisterLayer("SM", NewSM)
+func Register(r *packet.Registry) error {
+	r.RegisterLayer("HCI", NewHCI)
+	r.RegisterLayer("L2CAP", NewL2CAP)
+	r.RegisterLayer("ATT", NewATT)
+	r.RegisterLayer("SM", NewSM)
+	return nil
 }

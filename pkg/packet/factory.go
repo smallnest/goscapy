@@ -13,7 +13,6 @@ import (
 func NewLayerFactory(proto string, define func() []fields.Field) LayerFactory {
 	defs := define()
 	layout := &layout{
-		proto:  proto,
 		define: define,
 		index:  make(map[string]int, len(defs)),
 		numIdx: make([]int, len(defs)),
@@ -157,7 +156,6 @@ func newCompactLayer(layout *layout, defaultNums []uint64, defaultObjs []any) *c
 }
 
 type layout struct {
-	proto        string
 	fixedSize    int
 	varFields    []int
 	addressSizes []int
@@ -166,7 +164,6 @@ type layout struct {
 	numKinds     []numKind
 	define       func() []fields.Field
 	index        map[string]int
-	spec         atomic.Pointer[protoSpec]
 }
 
 type compactLayer struct {

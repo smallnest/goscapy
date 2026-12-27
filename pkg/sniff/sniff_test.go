@@ -163,10 +163,16 @@ func TestSniffChanStop(t *testing.T) {
 		stop()
 	}()
 
-	// Channel should be closed after stop() is called.
-	_, ok := <-ch
-	if ok {
-		t.Error("expected channel to be closed after stop()")
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case _, ok := <-ch:
+			if !ok {
+				return
+			}
+		case <-deadline:
+			t.Fatal("channel did not close after stop()")
+		}
 	}
 }
 

@@ -9,12 +9,9 @@ package ospf
 
 import (
 	"github.com/smallnest/goscapy/pkg/contrib"
-	_ "github.com/smallnest/goscapy/pkg/layers/ospf"
+	layersospf "github.com/smallnest/goscapy/pkg/layers/ospf"
 )
 
 func init() {
-	contrib.Register("ospf", func() {
-		// The layers/ospf init() already ran via the import above.
-		// This function is a no-op marker that the module is loaded.
-	})
+	contrib.Register("ospf", layersospf.Register)
 }

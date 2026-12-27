@@ -7,10 +7,13 @@ import (
 	"runtime"
 	"syscall"
 	"unsafe"
+
+	"github.com/smallnest/goscapy/pkg/packet"
 )
 
-// openFilteredReceiver opens a BPF receiver with an optional kernel-level BPF filter.
-func openFilteredReceiver(iface string, instructions []BPFInstruction) (Receiver, error) {
+// openFilteredReceiverWithRegistry opens a BPF receiver with an optional
+// kernel-level BPF filter and packet registry.
+func openFilteredReceiverWithRegistry(iface string, instructions []BPFInstruction, registry *packet.Registry) (Receiver, error) {
 	fd, bufSize, err := openBPFDevice()
 	if err != nil {
 		return nil, err
@@ -47,11 +50,16 @@ func openFilteredReceiver(iface string, instructions []BPFInstruction) (Receiver
 	}
 
 	return &bpfReceiver{
-		fd:    fd,
-		buf:   make([]byte, bufSize),
-		iface: iface,
-		dlt:   dlt,
+		fd:       fd,
+		buf:      make([]byte, bufSize),
+		iface:    iface,
+		dlt:      dlt,
+		registry: registry,
 	}, nil
+}
+
+func openReceiverWithRegistry(iface string, registry *packet.Registry) (Receiver, error) {
+	return openFilteredReceiverWithRegistry(iface, nil, registry)
 }
 
 // applyBpfFilter attaches a classic BPF program to the BPF device via BIOCSETF.

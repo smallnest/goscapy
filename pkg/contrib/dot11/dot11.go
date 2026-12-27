@@ -9,12 +9,9 @@ package dot11
 
 import (
 	"github.com/smallnest/goscapy/pkg/contrib"
-	_ "github.com/smallnest/goscapy/pkg/layers/dot11"
+	layersdot11 "github.com/smallnest/goscapy/pkg/layers/dot11"
 )
 
 func init() {
-	contrib.Register("dot11", func() {
-		// The layers/dot11 init() already ran via the import above.
-		// This function is a no-op marker that the module is loaded.
-	})
+	contrib.Register("dot11", layersdot11.Register)
 }

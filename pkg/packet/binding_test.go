@@ -200,8 +200,12 @@ func TestOverWithoutBinding(t *testing.T) {
 }
 
 func TestBindingRegistration(t *testing.T) {
-	// Verify bindings are idempotent — re-registering same pair appends,
-	// but the last-applied binding wins because Set overwrites.
+	// Re-registering the same upper/lower/field replaces its value instead of
+	// appending a duplicate rule.
+	RegisterBinding("IP", "Ethernet", "type", uint16(0x0800))
+	if got := len(defaultRegistry.specs["IP"].bindings["Ethernet"]); got != 1 {
+		t.Fatalf("binding rules = %d, want 1", got)
+	}
 	eth := makeEth()
 	ip := makeIP()
 	eth.Over(ip)

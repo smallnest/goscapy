@@ -54,18 +54,18 @@ func MakeIPv6VerTCFL(tc uint8, fl uint32) uint32 {
 	return 0x60000000 | (uint32(tc&0xFF) << 20) | (fl & 0x000FFFFF)
 }
 
-// ipv6BuildHook is called during Packet.Build() for IPv6 layers.
-// It auto-computes the payload length from upper layer bytes, writing directly into buf.
-func ipv6BuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []byte) (int, error) {
-	layer := pkt.Layers()[layerIdx]
-
+func prepareIPv6(layer *packet.Layer) error {
 	// Default src to :: if unset so the kernel fills in the real source.
-	if v, _ := layer.Get("src"); v == nil {
-		_ = layer.Set("src", "::")
-	} else if ip, ok := v.(net.IP); ok && len(ip) == 0 {
-		_ = layer.Set("src", "::")
+	v, _ := layer.Get("src")
+	if ip, ok := v.(net.IP); v == nil || (ok && len(ip) == 0) {
+		return layer.Set("src", "::")
 	}
 
+	return nil
+}
+
+func ipv6BuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []byte) (int, error) {
+	layer := pkt.Layers()[layerIdx]
 	_ = layer.SetUint("plen", uint64(uint16(len(upperBytes))))
 	return layer.SerializeInto(buf)
 }

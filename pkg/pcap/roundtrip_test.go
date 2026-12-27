@@ -177,6 +177,83 @@ func TestPcapngBigEndianSPBAndMalformedBlocks(t *testing.T) {
 	})
 }
 
+func TestPcapngTimestampResolution(t *testing.T) {
+	tests := []struct {
+		name       string
+		resolution byte
+		ticks      uint64
+		want       time.Time
+	}{
+		{
+			name:       "decimal nanoseconds",
+			resolution: 9,
+			ticks:      1_700_000_000_123_456_789,
+			want:       time.Unix(1_700_000_000, 123_456_789),
+		},
+		{
+			name:       "decimal tenths",
+			resolution: 1,
+			ticks:      17_000_000_005,
+			want:       time.Unix(1_700_000_000, 500_000_000),
+		},
+		{
+			name:       "binary microseconds",
+			resolution: 0x80 | 20,
+			ticks:      1_700_000_000<<20 | 1<<19,
+			want:       time.Unix(1_700_000_000, 500_000_000),
+		},
+		{
+			name:       "binary half seconds",
+			resolution: 0x80 | 1,
+			ticks:      1_700_000_000<<1 | 1,
+			want:       time.Unix(1_700_000_000, 500_000_000),
+		},
+		{
+			name:       "binary sub-nanosecond",
+			resolution: 0x80 | 64,
+			ticks:      1 << 63,
+			want:       time.Unix(0, 500_000_000),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			order := binary.LittleEndian
+			writeSectionHeader(&buf, order)
+
+			idbBody := make([]byte, 20)
+			order.PutUint16(idbBody[0:2], uint16(LinkTypeEthernet))
+			order.PutUint32(idbBody[4:8], 65535)
+			order.PutUint16(idbBody[8:10], 9) // if_tsresol
+			order.PutUint16(idbBody[10:12], 1)
+			idbBody[12] = tt.resolution
+			appendPcapngBlock(&buf, order, blockTypeIDB, idbBody)
+
+			packet := []byte{1, 2, 3, 4}
+			epbBody := make([]byte, 20+len(packet))
+			order.PutUint32(epbBody[4:8], uint32(tt.ticks>>32))
+			order.PutUint32(epbBody[8:12], uint32(tt.ticks))
+			order.PutUint32(epbBody[12:16], uint32(len(packet)))
+			order.PutUint32(epbBody[16:20], uint32(len(packet)))
+			copy(epbBody[20:], packet)
+			appendPcapngBlock(&buf, order, blockTypeEPB, epbBody)
+
+			rd, err := NewReader(bytes.NewReader(buf.Bytes()))
+			if err != nil {
+				t.Fatalf("NewReader: %v", err)
+			}
+			rec, err := rd.ReadPacket()
+			if err != nil {
+				t.Fatalf("ReadPacket: %v", err)
+			}
+			if !rec.Timestamp.Equal(tt.want) {
+				t.Fatalf("timestamp = %v, want %v", rec.Timestamp, tt.want)
+			}
+		})
+	}
+}
+
 func BenchmarkCaptureRoundTrip(b *testing.B) {
 	const packetCount = 32
 	packets := make([][]byte, packetCount)

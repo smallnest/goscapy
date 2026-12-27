@@ -55,21 +55,11 @@ func NewSCTPWith(sport, dport uint16, vtag uint32) *packet.Layer {
 	return l
 }
 
-// sctpBuildHook computes the SCTP CRC32c checksum over the common header and
-// all chunk bytes, writing the result little-endian into the checksum field
-// (RFC 3309 / gopacket convention).
-func sctpBuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []byte) (int, error) {
+func finalizeSCTP(pkt *packet.Packet, layerIdx int, upperBytes, buf []byte) error {
 	layer := pkt.Layers()[layerIdx]
 
-	// Serialize header with zero checksum into buf.
-	_ = layer.SetUint("chksum", 0)
-	n, err := layer.SerializeInto(buf)
-	if err != nil {
-		return 0, err
-	}
-
 	// CRC32c over header (checksum zeroed) followed by the chunk bytes.
-	crc := crc32.Update(0, sctpCRC32C, buf[:n])
+	crc := crc32.Update(0, sctpCRC32C, buf)
 	crc = crc32.Update(crc, sctpCRC32C, upperBytes)
 
 	_ = layer.SetUint("chksum", uint64(crc))
@@ -78,7 +68,7 @@ func sctpBuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []by
 	buf[9] = byte(crc >> 8)
 	buf[10] = byte(crc >> 16)
 	buf[11] = byte(crc >> 24)
-	return n, nil
+	return nil
 }
 
 // NewSCTPChunk creates a generic SCTP chunk layer (RFC 4960 chunk header):

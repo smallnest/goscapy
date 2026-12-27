@@ -9,12 +9,9 @@ package snmp
 
 import (
 	"github.com/smallnest/goscapy/pkg/contrib"
-	_ "github.com/smallnest/goscapy/pkg/layers/snmp"
+	layerssnmp "github.com/smallnest/goscapy/pkg/layers/snmp"
 )
 
 func init() {
-	contrib.Register("snmp", func() {
-		// The layers/snmp init() already ran via the import above.
-		// This function is a no-op marker that the module is loaded.
-	})
+	contrib.Register("snmp", layerssnmp.Register)
 }

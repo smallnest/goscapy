@@ -9,12 +9,9 @@ package lorawan
 
 import (
 	"github.com/smallnest/goscapy/pkg/contrib"
-	_ "github.com/smallnest/goscapy/pkg/layers/lorawan"
+	layerslorawan "github.com/smallnest/goscapy/pkg/layers/lorawan"
 )
 
 func init() {
-	contrib.Register("lorawan", func() {
-		// The layers/lorawan init() already ran via the import above.
-		// This function is a no-op marker that the module is loaded.
-	})
+	contrib.Register("lorawan", layerslorawan.Register)
 }

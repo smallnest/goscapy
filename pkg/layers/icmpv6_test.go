@@ -127,10 +127,7 @@ func TestICMPv6BuildHook(t *testing.T) {
 	pkt.Push(icmpBase)
 	pkt.Push(echo)
 
-	// Upper bytes for ICMPv6 base = Echo sub-layer bytes.
-	echoBytes, _ := echo.SerializeFields()
-	buf := make([]byte, icmpBase.WireSize())
-	n, err := icmpv6BuildHook(pkt, 1, echoBytes, buf)
+	fullMsg, err := pkt.BuildFrom(1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +140,6 @@ func TestICMPv6BuildHook(t *testing.T) {
 	// Verify checksum with pseudo-header.
 	srcIP := net.ParseIP("::1").To16()
 	dstIP := net.ParseIP("::1").To16()
-	fullMsg := append(buf[:n], echoBytes...)
 	verify := IPv6PseudoHeaderChecksum(srcIP, dstIP, 58, fullMsg)
 	if verify != 0 {
 		t.Errorf("build hook checksum invalid: got %#x, want 0", verify)

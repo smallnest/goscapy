@@ -9,12 +9,9 @@ package quic
 
 import (
 	"github.com/smallnest/goscapy/pkg/contrib"
-	_ "github.com/smallnest/goscapy/pkg/layers/quic"
+	layersquic "github.com/smallnest/goscapy/pkg/layers/quic"
 )
 
 func init() {
-	contrib.Register("quic", func() {
-		// The layers/quic init() already ran via the import above.
-		// This function is a no-op marker that the module is loaded.
-	})
+	contrib.Register("quic", layersquic.Register)
 }

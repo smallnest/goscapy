@@ -9,12 +9,9 @@ package bgp
 
 import (
 	"github.com/smallnest/goscapy/pkg/contrib"
-	_ "github.com/smallnest/goscapy/pkg/layers/bgp"
+	layersbgp "github.com/smallnest/goscapy/pkg/layers/bgp"
 )
 
 func init() {
-	contrib.Register("bgp", func() {
-		// The layers/bgp init() already ran via the import above.
-		// This function is a no-op marker that the module is loaded.
-	})
+	contrib.Register("bgp", layersbgp.Register)
 }

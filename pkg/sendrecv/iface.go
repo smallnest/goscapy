@@ -111,6 +111,13 @@ func ethernetStartFn(_ []byte) (string, error) {
 	return "Ethernet", nil
 }
 
+func dissectCaptured(registry *packet.Registry, raw []byte, start func([]byte) (string, error)) (*packet.Packet, error) {
+	if registry != nil {
+		return registry.Dissect(raw, start)
+	}
+	return packet.Dissect(raw, start)
+}
+
 // buildL3 builds the IP-level bytes for L3 sending.
 // If the packet starts with an Ethernet layer, it is skipped via BuildFrom(1).
 // Otherwise the entire packet is built with Build().

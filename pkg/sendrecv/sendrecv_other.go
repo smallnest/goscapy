@@ -9,11 +9,11 @@ import (
 	"github.com/smallnest/goscapy/pkg/packet"
 )
 
-func openReceiver(iface string) (Receiver, error) {
+func openReceiverWithRegistry(iface string, _ *packet.Registry) (Receiver, error) {
 	return nil, fmt.Errorf("sendrecv: OpenReceiver not implemented on this platform")
 }
 
-func openFilteredReceiver(iface string, instructions []BPFInstruction) (Receiver, error) {
+func openFilteredReceiverWithRegistry(iface string, _ []BPFInstruction, _ *packet.Registry) (Receiver, error) {
 	return nil, fmt.Errorf("sendrecv: OpenFilteredReceiver not implemented on this platform")
 }
 

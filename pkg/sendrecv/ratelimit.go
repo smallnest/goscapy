@@ -46,6 +46,9 @@ func NewTokenBucketLimiter(pps int, burst int) *TokenBucketLimiter {
 
 // Wait blocks until a token is available or ctx is done.
 func (l *TokenBucketLimiter) Wait(ctx context.Context) error {
+	if ctx == nil {
+		return fmt.Errorf("sendrecv: nil context")
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -98,6 +101,15 @@ func (l *TokenBucketLimiter) reserve(now time.Time) time.Duration {
 
 // SendWithLimiter sends a packet at L3 after waiting for the rate limiter.
 func SendWithLimiter(ctx context.Context, pkt *packet.Packet, iface string, limiter RateLimiter) error {
+	if ctx == nil {
+		return fmt.Errorf("sendrecv: nil context")
+	}
+	if pkt == nil {
+		return fmt.Errorf("sendrecv: nil packet")
+	}
+	if limiter == nil {
+		return fmt.Errorf("sendrecv: nil rate limiter")
+	}
 	if err := limiter.Wait(ctx); err != nil {
 		return err
 	}
@@ -106,6 +118,15 @@ func SendWithLimiter(ctx context.Context, pkt *packet.Packet, iface string, limi
 
 // SendpWithLimiter sends a packet at L2 after waiting for the rate limiter.
 func SendpWithLimiter(ctx context.Context, pkt *packet.Packet, iface string, limiter RateLimiter) error {
+	if ctx == nil {
+		return fmt.Errorf("sendrecv: nil context")
+	}
+	if pkt == nil {
+		return fmt.Errorf("sendrecv: nil packet")
+	}
+	if limiter == nil {
+		return fmt.Errorf("sendrecv: nil rate limiter")
+	}
 	if err := limiter.Wait(ctx); err != nil {
 		return err
 	}

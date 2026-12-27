@@ -119,3 +119,11 @@ func ipToBytes(v any) []byte {
 	}
 	return nil
 }
+
+func encodeChecksum(pkt *packet.Packet, i int, _ []byte, buf []byte) (int, error) {
+	layer := pkt.Layers()[i]
+	if err := layer.SetUint("chksum", 0); err != nil {
+		return 0, err
+	}
+	return layer.SerializeInto(buf)
+}

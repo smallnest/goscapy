@@ -2,6 +2,8 @@ package sniff_test
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"os"
 	"sync"
 	"testing"
@@ -314,5 +316,15 @@ func TestOfflineRetainedPayload(t *testing.T) {
 		if err != nil || !bytes.Equal(v.([]byte), []byte{byte(i + 1), 0, 0, 0}) {
 			t.Fatal(i, v, err)
 		}
+	}
+}
+
+func TestOfflineCancelDuringFilter(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cfg := sniff.OfflineConfig{Filter: func(*packet.Packet) bool { cancel(); return true }}
+	err := sniff.SniffOfflineReaderContext(ctx, makeCapture(t, 2), cfg, func(*packet.Packet) bool { t.Fatal("delivered after cancellation"); return false })
+	if !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
 	}
 }

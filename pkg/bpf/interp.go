@@ -2,19 +2,17 @@ package bpf
 
 import (
 	xbpf "golang.org/x/net/bpf"
-
-	"github.com/smallnest/goscapy/pkg/sendrecv"
 )
 
-// Run executes a classic BPF program (in goscapy's sendrecv.BPFInstruction
-// form) against a packet starting at the link layer, returning the accept
+// Run executes a classic BPF program against a packet starting at the link
+// layer, returning the accept
 // length: the number of bytes the filter accepts (0 means reject). Execution
 // is delegated to golang.org/x/net/bpf's virtual machine.
 //
 // Run lets the same compiled filter be applied in pure Go (offline analysis)
 // without attaching it to a kernel socket. A program that fails to load
 // returns 0 (reject).
-func Run(prog []sendrecv.BPFInstruction, pkt []byte) uint32 {
+func Run(prog []BPFInstruction, pkt []byte) uint32 {
 	vm, err := newVM(prog)
 	if err != nil {
 		return 0
@@ -27,7 +25,7 @@ func Run(prog []sendrecv.BPFInstruction, pkt []byte) uint32 {
 }
 
 // Match reports whether the program accepts the packet (accept length > 0).
-func Match(prog []sendrecv.BPFInstruction, pkt []byte) bool {
+func Match(prog []BPFInstruction, pkt []byte) bool {
 	return Run(prog, pkt) > 0
 }
 
@@ -54,9 +52,8 @@ func MatchFunc(filter string) (func(pkt []byte) bool, error) {
 }
 
 // newVM builds an x/net/bpf VM from raw goscapy instructions by round-tripping
-// them through RawInstruction.Disassemble. Since BPFInstruction is an alias for
-// xbpf.RawInstruction, each entry is used directly.
-func newVM(prog []sendrecv.BPFInstruction) (*xbpf.VM, error) {
+// them through RawInstruction.Disassemble.
+func newVM(prog []BPFInstruction) (*xbpf.VM, error) {
 	insts := make([]xbpf.Instruction, len(prog))
 	for i, in := range prog {
 		insts[i] = in.Disassemble()

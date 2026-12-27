@@ -28,9 +28,6 @@ func NewUDPWith(sport, dport uint16) *packet.Layer {
 	return l
 }
 
-// udpBuildHook is called during Packet.Build() for UDP layers.
-// It auto-computes the UDP length and checksum using the IPv4 or IPv6 pseudo-header,
-// writing directly into buf.
 func udpBuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []byte) (int, error) {
 	layer := pkt.Layers()[layerIdx]
 
@@ -38,24 +35,23 @@ func udpBuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []byt
 	totalLen := uint16(8 + len(upperBytes))
 	_ = layer.SetUint("len", uint64(totalLen))
 
-	// Serialize with zero checksum into buf.
-	_ = layer.SetUint("chksum", 0)
-	n, err := layer.SerializeInto(buf)
-	if err != nil {
-		return 0, err
-	}
+	return encodeChecksum(pkt, layerIdx, upperBytes, buf)
+}
+
+func finalizeUDP(pkt *packet.Packet, layerIdx int, upperBytes, buf []byte) error {
+	layer := pkt.Layers()[layerIdx]
 
 	// Compute checksum without concatenation.
 	addr, err := findIPAddressesAny(pkt, layerIdx)
 	if err != nil {
-		return 0, err
+		return err
 	}
 
 	var csum uint16
 	if addr.isV6 {
-		csum = checksumIPv6Pseudo(addr.src[:addr.size], addr.dst[:addr.size], IPv6NextHdrUDP, buf[:n], upperBytes)
+		csum = checksumIPv6Pseudo(addr.src[:addr.size], addr.dst[:addr.size], IPv6NextHdrUDP, buf, upperBytes)
 	} else {
-		csum = checksumIPv4Pseudo(addr.src[:addr.size], addr.dst[:addr.size], 17, buf[:n], upperBytes)
+		csum = checksumIPv4Pseudo(addr.src[:addr.size], addr.dst[:addr.size], 17, buf, upperBytes)
 	}
 	if csum == 0 {
 		csum = 0xFFFF // RFC 768: 0 means "no checksum", use 0xFFFF instead
@@ -63,5 +59,5 @@ func udpBuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []byt
 	_ = layer.SetUint("chksum", uint64(csum))
 	buf[6] = byte(csum >> 8)
 	buf[7] = byte(csum)
-	return n, nil
+	return nil
 }

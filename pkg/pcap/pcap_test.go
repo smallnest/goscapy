@@ -2,7 +2,9 @@ package pcap
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"testing"
 	"time"
@@ -234,6 +236,70 @@ func TestPacketsChannel(t *testing.T) {
 	}
 	if count != 5 {
 		t.Errorf("expected 5 packets, got %d", count)
+	}
+}
+
+func TestPacketsContextCancel(t *testing.T) {
+	var buf bytes.Buffer
+	w, err := NewWriter(&buf, LinkTypeEthernet, 65535)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 128 {
+		if err := w.WritePacket([]byte{1, 2, 3, 4}, time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	r, err := NewReader(bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var readErr error
+	ch := r.PacketsContext(ctx, &readErr)
+
+	deadline := time.Now().Add(time.Second)
+	for len(ch) < cap(ch) && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if len(ch) != cap(ch) {
+		t.Fatalf("channel did not fill: len=%d cap=%d", len(ch), cap(ch))
+	}
+
+	cancel()
+	done := make(chan struct{})
+	go func() {
+		for range ch {
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("PacketsContext goroutine did not exit after cancellation")
+	}
+	if !errors.Is(readErr, context.Canceled) {
+		t.Fatalf("read error = %v, want context.Canceled", readErr)
+	}
+}
+
+func TestPacketsContextNil(t *testing.T) {
+	var buf bytes.Buffer
+	if _, err := NewWriter(&buf, LinkTypeEthernet, 65535); err != nil {
+		t.Fatal(err)
+	}
+	r, err := NewReader(bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var readErr error
+	ch := r.PacketsContext(nil, &readErr)
+	if _, ok := <-ch; ok {
+		t.Fatal("nil context produced a packet")
+	}
+	if readErr == nil {
+		t.Fatal("nil context did not set an error")
 	}
 }
 

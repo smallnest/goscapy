@@ -51,30 +51,19 @@ func NewICMPv6EchoReply(id, seq uint16) *packet.Layer {
 func newICMPv6EchoLayer() *packet.Layer      { return NewICMPv6Echo(0, 0) }
 func newICMPv6EchoReplyLayer() *packet.Layer { return NewICMPv6EchoReply(0, 0) }
 
-// icmpv6BuildHook is called during Packet.Build() for ICMPv6 layers.
-// It auto-computes the ICMPv6 checksum using the IPv6 pseudo-header,
-// writing directly into buf.
-func icmpv6BuildHook(pkt *packet.Packet, layerIdx int, upperBytes []byte, buf []byte) (int, error) {
+func finalizeICMPv6(pkt *packet.Packet, layerIdx int, upperBytes, buf []byte) error {
 	layer := pkt.Layers()[layerIdx]
-
 	// Find IPv6 layer below for src/dst addresses.
 	srcIP, dstIP, err := findIPv6Addresses(pkt, layerIdx)
 	if err != nil {
-		return 0, err
+		return err
 	}
 
-	// Serialize header with zero checksum into buf.
-	_ = layer.SetUint("chksum", 0)
-	n, err := layer.SerializeInto(buf)
-	if err != nil {
-		return 0, err
-	}
-
-	csum := checksumIPv6Pseudo(srcIP[:], dstIP[:], IPv6NextHdrICMP, buf[:n], upperBytes)
+	csum := checksumIPv6Pseudo(srcIP[:], dstIP[:], IPv6NextHdrICMP, buf, upperBytes)
 	_ = layer.SetUint("chksum", uint64(csum))
 	buf[2] = byte(csum >> 8)
 	buf[3] = byte(csum)
-	return n, nil
+	return nil
 }
 
 // findIPv6Addresses searches downward from layerIdx to find the nearest IPv6 layer

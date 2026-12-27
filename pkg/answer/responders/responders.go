@@ -54,7 +54,7 @@ func ICMPEchoResponder(iface string) *answer.AnsweringMachine {
 			copyField(reqICMP, icmp, "id")
 			copyField(reqICMP, icmp, "seq")
 
-			reply := packet.NewFrom(ip, icmp)
+			reply := pkt.Registry().NewFrom(ip, icmp)
 			// Preserve the echo payload, if any, as a Raw layer.
 			if raw := pkt.GetLayer("Raw"); raw != nil {
 				if load, err := raw.Get("load"); err == nil {
@@ -102,7 +102,7 @@ func ARPResponder(iface, myIP, myMAC string) *answer.AnsweringMachine {
 			_ = arp.Set("psrc", myIP)
 			_ = arp.Set("hwdst", hwString(reqHwsrc))
 			_ = arp.Set("pdst", ipString(reqPsrc))
-			return packet.NewFrom(eth, arp), true
+			return pkt.Registry().NewFrom(eth, arp), true
 		},
 	})
 }
@@ -185,7 +185,7 @@ func DNSResponder(iface string, resolve DNSResolver) *answer.AnsweringMachine {
 			_ = dnsLayer.Set("ancount", uint16(len(answers)))
 			_ = dnsLayer.Set("data", dns.BuildDNSMessage(questions, answers, nil, nil))
 
-			return packet.NewFrom(ip, udp, dnsLayer), true
+			return pkt.Registry().NewFrom(ip, udp, dnsLayer), true
 		},
 	})
 }

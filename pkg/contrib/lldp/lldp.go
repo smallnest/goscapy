@@ -9,12 +9,9 @@ package lldp
 
 import (
 	"github.com/smallnest/goscapy/pkg/contrib"
-	_ "github.com/smallnest/goscapy/pkg/layers/lldp"
+	layerslldp "github.com/smallnest/goscapy/pkg/layers/lldp"
 )
 
 func init() {
-	contrib.Register("lldp", func() {
-		// The layers/lldp init() already ran via the import above.
-		// This function is a no-op marker that the module is loaded.
-	})
+	contrib.Register("lldp", layerslldp.Register)
 }

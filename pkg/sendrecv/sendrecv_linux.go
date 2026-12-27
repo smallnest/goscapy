@@ -38,6 +38,9 @@ func newSender() (Sender, error) {
 }
 
 func (s *linuxSender) Send(pkt *packet.Packet) error {
+	if pkt == nil {
+		return fmt.Errorf("sendrecv: sender nil packet")
+	}
 	if hasIPv6Layer(pkt) {
 		return sendL3v6(pkt, "") // IPv6 uses per-call socket
 	}
@@ -173,32 +176,9 @@ func sendL2(pkt *packet.Packet, iface string) error {
 // --- Receiver (AF_PACKET) ---
 
 type afPacketReceiver struct {
-	fd    int
-	iface string
-}
-
-func openReceiver(iface string) (Receiver, error) {
-	ifaceObj, err := lookupInterface(iface)
-	if err != nil {
-		return nil, err
-	}
-
-	fd, err := syscall.Socket(syscall.AF_PACKET, syscall.SOCK_RAW, int(htons(_ETH_P_ALL)))
-	if err != nil {
-		return nil, fmt.Errorf("sendrecv: AF_PACKET socket: %w", err)
-	}
-
-	// Bind to the specific interface.
-	addr := syscall.SockaddrLinklayer{
-		Protocol: htons(_ETH_P_ALL),
-		Ifindex:  ifaceObj.Index,
-	}
-	if err := syscall.Bind(fd, &addr); err != nil {
-		syscall.Close(fd)
-		return nil, fmt.Errorf("sendrecv: AF_PACKET bind: %w", err)
-	}
-
-	return &afPacketReceiver{fd: fd, iface: iface}, nil
+	fd       int
+	iface    string
+	registry *packet.Registry
 }
 
 func (r *afPacketReceiver) Recv(timeout time.Duration) (*packet.Packet, error) {
@@ -209,8 +189,10 @@ func (r *afPacketReceiver) Recv(timeout time.Duration) (*packet.Packet, error) {
 
 func (r *afPacketReceiver) RecvInto(buf []byte, timeout time.Duration) (*packet.Packet, int, error) {
 	timeoutMs := int(timeout.Milliseconds())
-	if timeoutMs <= 0 {
+	if timeout <= 0 {
 		timeoutMs = -1
+	} else if timeoutMs == 0 {
+		timeoutMs = 1
 	}
 
 	fds := []unix.PollFd{{Fd: int32(r.fd), Events: unix.POLLIN}}
@@ -236,7 +218,7 @@ func (r *afPacketReceiver) RecvInto(buf []byte, timeout time.Duration) (*packet.
 		return nil, 0, fmt.Errorf("sendrecv: recvfrom returned 0 bytes")
 	}
 
-	pkt, err := packet.Dissect(buf[:nRead], ethernetStartFn)
+	pkt, err := dissectCaptured(r.registry, buf[:nRead], ethernetStartFn)
 	if err != nil {
 		return nil, nRead, fmt.Errorf("sendrecv: dissect: %w", err)
 	}

@@ -380,10 +380,15 @@ func StatusText(code int) string {
 	}
 }
 
-func init() {
-	packet.RegisterLayer("HTTP", NewHTTP)
-	packet.RegisterPayloadMatcher("HTTP", func(data []byte) bool {
+func Register(r *packet.Registry) error {
+	r.RegisterLayer("HTTP", NewHTTP)
+	r.RegisterPayloadMatcher("HTTP", func(data []byte) bool {
 		line, _, _ := bytes.Cut(data, []byte("\n"))
 		return bytes.HasPrefix(line, []byte("HTTP/")) || bytes.Contains(line, []byte(" HTTP/"))
 	})
+	r.RegisterHeuristic("TCP", "dport", uint16(80), "HTTP")
+	r.RegisterHeuristic("TCP", "sport", uint16(80), "HTTP")
+	r.RegisterHeuristic("TCP", "dport", uint16(8080), "HTTP")
+	r.RegisterHeuristic("TCP", "sport", uint16(8080), "HTTP")
+	return nil
 }

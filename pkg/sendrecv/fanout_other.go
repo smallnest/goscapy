@@ -32,6 +32,11 @@ func WithFanoutGroupID(id uint16) FanoutOption {
 	return func(f *FanoutReceiver) {}
 }
 
+// WithFanoutRegistry is accepted for cross-platform source compatibility.
+func WithFanoutRegistry(registry *packet.Registry) FanoutOption {
+	return func(f *FanoutReceiver) {}
+}
+
 // OpenFanoutReceiver is not supported on this platform.
 func OpenFanoutReceiver(iface string, n int, opts ...FanoutOption) (*FanoutReceiver, error) {
 	return nil, fmt.Errorf("sendrecv: PACKET_FANOUT is only supported on Linux")

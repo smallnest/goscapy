@@ -70,6 +70,9 @@ func newSender() (Sender, error) {
 }
 
 func (s *darwinSender) Send(pkt *packet.Packet) error {
+	if pkt == nil {
+		return fmt.Errorf("sendrecv: sender nil packet")
+	}
 	if hasIPv6Layer(pkt) {
 		return sendL3v6(pkt, "") // IPv6 uses per-call socket (no IPV6_HDRINCL on Darwin)
 	}
@@ -225,48 +228,12 @@ func sendL2(pkt *packet.Packet, iface string) error {
 // --- Receiver (BPF) ---
 
 type bpfReceiver struct {
-	fd    int
-	buf   []byte
-	iface string
-	queue []*packet.Packet // packets parsed from last batch read but not yet returned
-	dlt   uint32
-}
-
-func openReceiver(iface string) (Receiver, error) {
-	fd, bufSize, err := openBPFDevice()
-	if err != nil {
-		return nil, err
-	}
-
-	if err := bindBPF(fd, iface); err != nil {
-		_ = syscall.Close(fd)
-		return nil, err
-	}
-
-	// Set immediate mode so reads return right away when a packet is available.
-	if err := setImmediate(fd); err != nil {
-		_ = syscall.Close(fd)
-		return nil, err
-	}
-
-	// Set promiscuous mode to capture all packets on the interface.
-	if err := setPromisc(fd); err != nil {
-		// Non-fatal: we may still capture most traffic.
-		_ = err
-	}
-
-	// Get Data Link Type (DLT).
-	var dlt uint32
-	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), 0x4004426A, uintptr(unsafe.Pointer(&dlt))); errno != 0 {
-		dlt = 1 // Default to DLT_EN10MB (Ethernet)
-	}
-
-	return &bpfReceiver{
-		fd:    fd,
-		buf:   make([]byte, bufSize),
-		iface: iface,
-		dlt:   dlt,
-	}, nil
+	fd       int
+	buf      []byte
+	iface    string
+	queue    []*packet.Packet // packets parsed from last batch read but not yet returned
+	dlt      uint32
+	registry *packet.Registry
 }
 
 func ipStartFn(_ []byte) (string, error) {
@@ -338,9 +305,9 @@ func (r *bpfReceiver) Recv(timeout time.Duration) (*packet.Packet, error) {
 				family := *(*uint32)(unsafe.Pointer(&raw[0]))
 				switch family {
 				case 2: // PF_INET (IPv4)
-					pkt, err = packet.Dissect(raw[4:], ipStartFn)
+					pkt, err = dissectCaptured(r.registry, raw[4:], ipStartFn)
 				case 30: // PF_INET6 (IPv6)
-					pkt, err = packet.Dissect(raw[4:], ip6StartFn)
+					pkt, err = dissectCaptured(r.registry, raw[4:], ip6StartFn)
 				default:
 					data = data[alignedLen:]
 					continue
@@ -350,7 +317,7 @@ func (r *bpfReceiver) Recv(timeout time.Duration) (*packet.Packet, error) {
 				continue
 			}
 		} else { // DLT_EN10MB (Ethernet)
-			pkt, err = packet.Dissect(raw, ethernetStartFn)
+			pkt, err = dissectCaptured(r.registry, raw, ethernetStartFn)
 		}
 
 		if err != nil {
@@ -446,9 +413,9 @@ func (r *bpfReceiver) RecvInto(buf []byte, timeout time.Duration) (*packet.Packe
 				family := *(*uint32)(unsafe.Pointer(&raw[0]))
 				switch family {
 				case 2:
-					pkt, err = packet.Dissect(raw[4:], ipStartFn)
+					pkt, err = dissectCaptured(r.registry, raw[4:], ipStartFn)
 				case 30:
-					pkt, err = packet.Dissect(raw[4:], ip6StartFn)
+					pkt, err = dissectCaptured(r.registry, raw[4:], ip6StartFn)
 				default:
 					data = data[alignedLen:]
 					continue
@@ -458,7 +425,7 @@ func (r *bpfReceiver) RecvInto(buf []byte, timeout time.Duration) (*packet.Packe
 				continue
 			}
 		} else {
-			pkt, err = packet.Dissect(raw, ethernetStartFn)
+			pkt, err = dissectCaptured(r.registry, raw, ethernetStartFn)
 		}
 
 		if err != nil {

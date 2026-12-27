@@ -51,6 +51,14 @@ func TestNonFragmentedPassthrough(t *testing.T) {
 	}
 }
 
+func TestSubmitNilPacket(t *testing.T) {
+	r := New()
+	defer r.Close()
+	if got := r.Submit(nil); got != nil {
+		t.Fatalf("Submit(nil) = %v, want nil", got)
+	}
+}
+
 func TestTwoFragmentReassembly(t *testing.T) {
 	r := New(WithTimeout(5 * time.Second))
 	defer r.Close()

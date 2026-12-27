@@ -4,7 +4,9 @@ import (
 	"net"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestDefaultOptions(t *testing.T) {
@@ -140,6 +142,53 @@ func TestArpingInvalidIP(t *testing.T) {
 	_, err := Arping("not-an-ip", DefaultOptions())
 	if err == nil {
 		t.Error("expected error for invalid IP")
+	}
+}
+
+func TestArpingZeroConcurrencyDoesNotDeadlock(t *testing.T) {
+	done := make(chan error, 1)
+	go func() {
+		_, err := Arping("127.0.0.1", Options{Timeout: 10 * time.Millisecond})
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Arping returned error: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Arping deadlocked with zero Concurrency")
+	}
+}
+
+func TestScanHostsBoundsConcurrency(t *testing.T) {
+	ips := make([]string, 40)
+	for i := range ips {
+		ips[i] = net.IPv4(192, 0, 2, byte(i+1)).String()
+	}
+
+	var active, peak atomic.Int32
+	hosts := scanHosts(ips, 4, func(ip string) *Host {
+		n := active.Add(1)
+		for {
+			old := peak.Load()
+			if n <= old || peak.CompareAndSwap(old, n) {
+				break
+			}
+		}
+		defer active.Add(-1)
+		time.Sleep(time.Millisecond)
+		if ip == "192.0.2.2" || ip == "192.0.2.12" || ip == "192.0.2.22" || ip == "192.0.2.32" {
+			return &Host{IP: ip}
+		}
+		return nil
+	})
+	if peak.Load() > 4 {
+		t.Fatalf("peak concurrency = %d, want <= 4", peak.Load())
+	}
+	if len(hosts) != 4 {
+		t.Fatalf("hosts = %d, want 4", len(hosts))
 	}
 }
 

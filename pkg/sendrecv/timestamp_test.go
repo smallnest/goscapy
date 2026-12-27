@@ -178,25 +178,20 @@ func buildCmsg(t *testing.T, level, typ int32, data []byte) []byte {
 	t.Helper()
 	hdrSize := int(syscall.SizeofCmsghdr)
 	dataLen := len(data)
-	// Pad data to 8-byte alignment
-	padded := dataLen
-	if padded%8 != 0 {
-		padded += 8 - padded%8
-	}
-	total := hdrSize + padded
+	total := syscall.CmsgSpace(dataLen)
 	buf := make([]byte, total)
 
 	// Write cmsghdr — layout varies by platform:
 	//   macOS: {Len uint32, Level int32, Type int32}   = 12 bytes
 	//   Linux: {Len uint64, Level int32, Type int32}   = 16 bytes (with padding)
 	if hdrSize == 12 {
-		binary.NativeEndian.PutUint32(buf[0:4], uint32(total)) // cmsg_len
-		binary.NativeEndian.PutUint32(buf[4:8], uint32(level)) // cmsg_level
-		binary.NativeEndian.PutUint32(buf[8:12], uint32(typ))  // cmsg_type
+		binary.NativeEndian.PutUint32(buf[0:4], uint32(syscall.CmsgLen(dataLen))) // cmsg_len
+		binary.NativeEndian.PutUint32(buf[4:8], uint32(level))                    // cmsg_level
+		binary.NativeEndian.PutUint32(buf[8:12], uint32(typ))                     // cmsg_type
 	} else {
-		binary.NativeEndian.PutUint64(buf[0:8], uint64(total))  // cmsg_len
-		binary.NativeEndian.PutUint32(buf[8:12], uint32(level)) // cmsg_level
-		binary.NativeEndian.PutUint32(buf[12:16], uint32(typ))  // cmsg_type
+		binary.NativeEndian.PutUint64(buf[0:8], uint64(syscall.CmsgLen(dataLen))) // cmsg_len
+		binary.NativeEndian.PutUint32(buf[8:12], uint32(level))                   // cmsg_level
+		binary.NativeEndian.PutUint32(buf[12:16], uint32(typ))                    // cmsg_type
 	}
 	copy(buf[hdrSize:], data)
 	return buf

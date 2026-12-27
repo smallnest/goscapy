@@ -200,3 +200,18 @@ func TestStaticDNSResolverCaseInsensitive(t *testing.T) {
 		t.Error("resolver should only answer A queries")
 	}
 }
+
+func TestICMPEchoResponderPreservesRegistry(t *testing.T) {
+	am := ICMPEchoResponder("lo")
+	f := am.Funcs()
+	registry := packet.DefaultRegistry().Clone()
+
+	ip := layers.NewIP()
+	_ = ip.Set("src", "192.0.2.1")
+	_ = ip.Set("dst", "192.0.2.2")
+	icmp := layers.NewICMPEcho(1, 2)
+	reply, ok := f.MakeReply(registry.NewFrom(ip, icmp))
+	if !ok || reply == nil || reply.Registry() != registry {
+		t.Fatalf("ok=%v reply=%v registry=%p", ok, reply, registry)
+	}
+}

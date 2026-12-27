@@ -1,12 +1,20 @@
 // Package sniff provides high-level packet capture (sniffing) with BPF filter support.
 //
-// The two primary APIs are:
+// Use [SniffContext] for synchronous live capture or [Start] to receive
+// packets on a channel. [StartOffline] exposes the same [Capture] interface
+// for files. Drain the output before calling Wait, or call Stop if the
+// consumer exits early. Stop requests cancellation and Wait reports I/O
+// failures after cleanup. The older [SniffChan] and [SniffOfflineChan] APIs
+// cannot distinguish failures from normal completion.
 //
-//   - Sniff:     callback-based packet capture
-//   - SniffChan: channel-based packet capture with a stop function
-//
-// Both accept a SniffConfig that specifies the interface, optional BPF filter,
-// packet count limit, and total timeout.
+//	c, err := sniff.Start(ctx, sniff.SniffConfig{Iface: "eth0", Count: 5})
+//	if err != nil {
+//	    return err
+//	}
+//	for pkt := range c.Packets() {
+//	    fmt.Println(pkt.Summary())
+//	}
+//	return c.Wait()
 //
 // # BPF Filters
 //
@@ -26,5 +34,5 @@
 //	}
 //	Sniff(SniffConfig{Iface: "eth0", Instructions: instructions}, handler)
 //
-// All functions require root privileges on most operating systems.
+// Live capture may require elevated privileges. Offline files do not.
 package sniff

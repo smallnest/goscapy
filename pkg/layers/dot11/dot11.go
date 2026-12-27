@@ -358,24 +358,25 @@ func zeroMAC() []byte      { return []byte{0, 0, 0, 0, 0, 0} }
 func align2(n int) int { return (n + 1) &^ 1 }
 func align4(n int) int { return (n + 3) &^ 3 }
 
-func init() {
-	packet.RegisterLayer("Dot11", NewDot11)
-	packet.RegisterLayer("RadioTap", NewRadioTap)
-	packet.RegisterLayer("Dot11Beacon", NewDot11Beacon)
-	packet.RegisterLayer("Dot11ProbeReq", NewDot11ProbeReq)
-	packet.RegisterLayer("Dot11ProbeResp", NewDot11ProbeResp)
-	packet.RegisterLayer("Dot11Auth", NewDot11Auth)
-	packet.RegisterLayer("Dot11Deauth", NewDot11Deauth)
-	packet.RegisterLayer("Dot11Disas", NewDot11Disas)
-	packet.RegisterLayer("Dot11QoS", NewDot11QoS)
-	packet.RegisterLayer("Dot11Elt", NewDot11Elt)
+func Register(r *packet.Registry) error {
+	r.RegisterLayer("Dot11", NewDot11)
+	r.RegisterLayer("RadioTap", NewRadioTap)
+	r.RegisterLayer("Dot11Beacon", NewDot11Beacon)
+	r.RegisterLayer("Dot11ProbeReq", NewDot11ProbeReq)
+	r.RegisterLayer("Dot11ProbeResp", NewDot11ProbeResp)
+	r.RegisterLayer("Dot11Auth", NewDot11Auth)
+	r.RegisterLayer("Dot11Deauth", NewDot11Deauth)
+	r.RegisterLayer("Dot11Disas", NewDot11Disas)
+	r.RegisterLayer("Dot11QoS", NewDot11QoS)
+	r.RegisterLayer("Dot11Elt", NewDot11Elt)
 
 	// RadioTap → Dot11
-	packet.RegisterBinding("Dot11", "RadioTap", "len", uint16(0))
+	r.RegisterBinding("Dot11", "RadioTap", "len", uint16(0))
 
 	// Build hooks
-	packet.RegisterBuildHook("RadioTap", radiotapBuildHook)
+	r.RegisterBuildHook("RadioTap", radiotapBuildHook)
 
 	// Variable header size for RadioTap
-	packet.RegisterHeaderSizeFunc("RadioTap", radiotapHeaderSize)
+	r.RegisterHeaderSizeFunc("RadioTap", radiotapHeaderSize)
+	return nil
 }

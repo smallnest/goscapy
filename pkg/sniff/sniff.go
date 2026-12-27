@@ -1,9 +1,9 @@
 package sniff
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/smallnest/goscapy/pkg/packet"
@@ -16,7 +16,7 @@ type SniffConfig struct {
 	Iface string
 
 	// Filter is a BPF filter expression such as "tcp port 80" (optional).
-	// Compiled at runtime via CompileFilter (requires tcpdump on PATH).
+	// Compiled by CompileFilter, which may fall back to tcpdump.
 	// If both Filter and Instructions are set, Instructions takes precedence.
 	Filter string
 
@@ -29,6 +29,9 @@ type SniffConfig struct {
 
 	// Timeout is the total sniffing duration (0 = no timeout).
 	Timeout time.Duration
+
+	// Registry dissects captured packets. Nil uses packet.DefaultRegistry.
+	Registry *packet.Registry
 }
 
 // SniffHandler is called for each captured packet.
@@ -39,89 +42,109 @@ type SniffHandler func(pkt *packet.Packet) bool
 // It blocks until the count limit is reached, the timeout expires, or the
 // handler returns false.
 func Sniff(cfg SniffConfig, handler SniffHandler) error {
-	if cfg.Iface == "" {
-		return fmt.Errorf("sniff: interface is required")
+	return SniffContext(context.Background(), cfg, handler)
+}
+
+// SniffContext returns ctx.Err() on cancellation. Reaching cfg.Timeout or
+// cfg.Count is a normal completion. Handlers run synchronously.
+func SniffContext(ctx context.Context, cfg SniffConfig, handler SniffHandler) error {
+	if ctx == nil {
+		return fmt.Errorf("sniff: nil context")
 	}
 	if handler == nil {
 		return fmt.Errorf("sniff: handler is required")
 	}
-
-	instructions, err := resolveFilter(cfg)
+	rx, err := openLive(ctx, cfg)
 	if err != nil {
 		return err
 	}
+	return withDuration(ctx, cfg.Timeout, func(ctx context.Context) error { return sniffLive(ctx, rx, cfg, handler) })
+}
 
-	rx, err := sendrecv.OpenFilteredReceiver(cfg.Iface, instructions)
+func openLive(ctx context.Context, cfg SniffConfig) (sendrecv.Receiver, error) {
+	if ctx == nil {
+		return nil, fmt.Errorf("sniff: nil context")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if cfg.Iface == "" {
+		return nil, fmt.Errorf("sniff: interface is required")
+	}
+	instructions, err := resolveFilter(cfg)
 	if err != nil {
-		return fmt.Errorf("sniff: open receiver: %w", err)
+		return nil, err
 	}
-	defer func() { _ = rx.Close() }()
-
-	deadline := time.Time{}
-	if cfg.Timeout > 0 {
-		deadline = time.Now().Add(cfg.Timeout)
+	rx, err := sendrecv.OpenFilteredReceiverWithRegistry(cfg.Iface, instructions, cfg.Registry)
+	if err != nil {
+		return nil, fmt.Errorf("sniff: open receiver: %w", err)
 	}
+	return rx, nil
+}
 
-	captured := 0
-	for cfg.Count <= 0 || captured < cfg.Count {
-		// Check total timeout.
-		if !deadline.IsZero() {
-			if time.Now().After(deadline) {
-				break
-			}
+var errCaptureTimeout = errors.New("capture duration reached")
+
+func sniffLive(ctx context.Context, rx sendrecv.Receiver, cfg SniffConfig, handler SniffHandler) (err error) {
+	defer func() {
+		if closeErr := rx.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
 		}
-
-		// Determine per-read timeout (1 second default for responsiveness).
-		readTimeout := time.Second
-		if !deadline.IsZero() {
-			remaining := time.Until(deadline)
-			if remaining <= 0 {
-				break
-			}
-			readTimeout = min(readTimeout, remaining)
-		}
-
-		pkt, err := rx.Recv(readTimeout)
+	}()
+	for n := 0; cfg.Count <= 0 || n < cfg.Count; n++ {
+		pkt, err := sendrecv.RecvContext(ctx, rx, 0)
 		if err != nil {
-			if errors.Is(err, sendrecv.ErrTimeout) {
-				continue // normal per-read timeout, retry
+			if ctx.Err() == err {
+				return captureResult(ctx)
 			}
 			return fmt.Errorf("sniff: recv: %w", err)
 		}
-
-		captured++
 		if !handler(pkt) {
-			break
+			return captureResult(ctx)
 		}
 	}
-
 	return nil
 }
 
-// SniffChan returns a channel that delivers captured packets and a stop function.
-// The channel is closed when sniffing completes (count/timeout reached) or
-// when the stop function is called.
+func captureResult(ctx context.Context) error {
+	switch context.Cause(ctx) {
+	case errStopped, errCaptureTimeout:
+		return nil
+	}
+	return ctx.Err()
+}
+
+func withDuration(ctx context.Context, d time.Duration, run func(context.Context) error) error {
+	if d > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeoutCause(ctx, d, errCaptureTimeout)
+		defer cancel()
+	}
+	return run(ctx)
+}
+
+// Start opens a receiver synchronously. Wait reports subsequent failures.
+func Start(ctx context.Context, cfg SniffConfig) (*Capture, error) {
+	rx, err := openLive(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return startLive(ctx, rx, cfg), nil
+}
+
+func startLive(ctx context.Context, rx sendrecv.Receiver, cfg SniffConfig) *Capture {
+	return startCapture(ctx, cfg.Timeout, func(ctx context.Context, h SniffHandler) error { return sniffLive(ctx, rx, cfg, h) })
+}
+
+// SniffChan retains the original channel API. Use Start to observe errors.
 func SniffChan(cfg SniffConfig) (<-chan *packet.Packet, func()) {
-	ch := make(chan *packet.Packet, 64)
-	done := make(chan struct{})
-	stop := sync.OnceFunc(func() { close(done) })
-
-	go func() {
-		defer close(ch)
-
-		handler := func(pkt *packet.Packet) bool {
-			select {
-			case ch <- pkt:
-				return true
-			case <-done:
-				return false
-			}
+	c := startCapture(context.Background(), cfg.Timeout, func(ctx context.Context, h SniffHandler) error {
+		rx, err := openLive(ctx, cfg)
+		if err != nil {
+			return err
 		}
-
-		_ = Sniff(cfg, handler)
-	}()
-
-	return ch, stop
+		return sniffLive(ctx, rx, cfg, h)
+	})
+	return c.Packets(), func() { _ = c.Stop() }
 }
 
 // resolveFilter resolves the filter configuration to BPF instructions.

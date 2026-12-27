@@ -21,6 +21,7 @@ type PacketMMAP struct {
 	blockNum          uint32
 	currentBlockIndex uint32
 	pendingPackets    []*packet.Packet
+	registry          *packet.Registry
 }
 
 // PacketMMAPStats stores packet capture statistics.
@@ -48,6 +49,12 @@ func getBlockOffsetToFirstPkt(bd *unix.TpacketBlockDesc) uint32 {
 
 // NewPacketMMAP creates a new PacketMMAP interface on the specified interface.
 func NewPacketMMAP(iface string) (*PacketMMAP, error) {
+	return NewPacketMMAPWithRegistry(iface, nil)
+}
+
+// NewPacketMMAPWithRegistry is like [NewPacketMMAP] and dissects captured
+// frames with registry. A nil registry uses [packet.DefaultRegistry].
+func NewPacketMMAPWithRegistry(iface string, registry *packet.Registry) (*PacketMMAP, error) {
 	ifaceObj, err := net.InterfaceByName(iface)
 	if err != nil {
 		return nil, fmt.Errorf("packet-mmap: interface %s not found: %w", iface, err)
@@ -96,47 +103,76 @@ func NewPacketMMAP(iface string) (*PacketMMAP, error) {
 		ringMmap:  ringMmap,
 		blockSize: req.Block_size,
 		blockNum:  req.Block_nr,
+		registry:  registry,
 	}, nil
 }
 
-// Recv reads the next packet from the ring buffer.
+func (m *PacketMMAP) dissect(raw []byte) (*packet.Packet, error) {
+	return dissectCaptured(m.registry, raw, ethernetStartFn)
+}
+
+// Recv reads the next packet from the ring buffer. A non-positive timeout
+// waits indefinitely.
 func (m *PacketMMAP) Recv(timeout time.Duration) (*packet.Packet, error) {
 	if len(m.pendingPackets) > 0 {
 		pkt := m.pendingPackets[0]
 		m.pendingPackets = m.pendingPackets[1:]
 		return pkt, nil
 	}
+	if m.fd < 0 || m.blockSize == 0 || m.blockNum == 0 || len(m.ringMmap) == 0 {
+		return nil, fmt.Errorf("packet-mmap: closed or uninitialized receiver")
+	}
 
-	deadline := time.Now().Add(timeout)
+	var deadline time.Time
+	if timeout > 0 {
+		deadline = time.Now().Add(timeout)
+	}
+	const hdrSize = uint64(unsafe.Sizeof(unix.Tpacket3Hdr{}))
+
 	for {
-		blockOffset := int(m.currentBlockIndex) * int(m.blockSize)
+		blockIndex := m.currentBlockIndex % m.blockNum
+		blockOffset := int64(blockIndex) * int64(m.blockSize)
+		blockEnd := blockOffset + int64(m.blockSize)
+		if blockOffset < 0 || blockEnd > int64(len(m.ringMmap)) {
+			return nil, fmt.Errorf("packet-mmap: ring block %d is out of bounds", blockIndex)
+		}
 		bd := (*unix.TpacketBlockDesc)(unsafe.Pointer(&m.ringMmap[blockOffset]))
 
 		status := getBlockStatus(bd)
 		if status&unix.TP_STATUS_USER != 0 {
 			numPkts := getBlockNumPkts(bd)
-			offset := getBlockOffsetToFirstPkt(bd)
+			offset := uint64(getBlockOffsetToFirstPkt(bd))
 
 			for i := uint32(0); i < numPkts; i++ {
-				pktHdrOffset := blockOffset + int(offset)
+				if offset > uint64(m.blockSize) || hdrSize > uint64(m.blockSize)-offset {
+					break
+				}
+				pktHdrOffset := blockOffset + int64(offset)
 				hdr := (*unix.Tpacket3Hdr)(unsafe.Pointer(&m.ringMmap[pktHdrOffset]))
 
-				macOffset := pktHdrOffset + int(hdr.Mac)
-				if macOffset+int(hdr.Snaplen) <= len(m.ringMmap) {
+				macOffset := pktHdrOffset + int64(hdr.Mac)
+				if int64(hdr.Mac) >= int64(hdrSize) &&
+					macOffset >= blockOffset &&
+					macOffset <= blockEnd &&
+					uint64(hdr.Snaplen) <= uint64(blockEnd-macOffset) {
 					pktData := make([]byte, hdr.Snaplen)
-					copy(pktData, m.ringMmap[macOffset:macOffset+int(hdr.Snaplen)])
+					copy(pktData, m.ringMmap[macOffset:macOffset+int64(hdr.Snaplen)])
 
-					pkt, err := packet.Dissect(pktData, ethernetStartFn)
+					pkt, err := m.dissect(pktData)
 					if err == nil {
 						m.pendingPackets = append(m.pendingPackets, pkt)
 					}
 				}
 
-				offset += hdr.Next_offset
+				next := uint64(hdr.Next_offset)
+				if next == 0 || next > uint64(m.blockSize)-offset {
+					break
+				}
+				offset += next
 			}
 
 			setBlockStatus(bd, unix.TP_STATUS_KERNEL)
-			m.currentBlockIndex = (m.currentBlockIndex + 1) % m.blockNum
+			m.currentBlockIndex = (blockIndex + 1) % m.blockNum
 
 			if len(m.pendingPackets) > 0 {
 				pkt := m.pendingPackets[0]
@@ -146,30 +182,44 @@ func (m *PacketMMAP) Recv(timeout time.Duration) (*packet.Packet, error) {
 			continue
 		}
 
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return nil, ErrTimeout
+		pollTimeout := -1
+		if !deadline.IsZero() {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				return nil, ErrTimeout
+			}
+			pollTimeout = int(remaining.Milliseconds())
+			if pollTimeout == 0 {
+				pollTimeout = 1
+			}
 		}
 
 		fds := []unix.PollFd{{Fd: int32(m.fd), Events: unix.POLLIN}}
-		_, err := unix.Poll(fds, int(remaining.Milliseconds()))
+		_, err := unix.Poll(fds, pollTimeout)
 		if err != nil {
 			if err == unix.EINTR {
 				continue
 			}
 			return nil, fmt.Errorf("packet-mmap: poll failed: %w", err)
 		}
+		if fds[0].Revents&unix.POLLNVAL != 0 {
+			return nil, fmt.Errorf("packet-mmap: poll returned invalid descriptor")
+		}
 	}
 }
 
-// RecvBatch reads up to n packets from the ring buffer.
+// RecvBatch reads up to n packets from the ring buffer. A non-positive
+// timeout waits until n packets are available.
 func (m *PacketMMAP) RecvBatch(n int, timeout time.Duration) ([]*packet.Packet, error) {
 	if n <= 0 {
 		return nil, nil
 	}
 
 	results := make([]*packet.Packet, 0, n)
-	deadline := time.Now().Add(timeout)
+	var deadline time.Time
+	if timeout > 0 {
+		deadline = time.Now().Add(timeout)
+	}
 
 	for len(results) < n {
 		for len(m.pendingPackets) > 0 && len(results) < n {
@@ -181,12 +231,15 @@ func (m *PacketMMAP) RecvBatch(n int, timeout time.Duration) ([]*packet.Packet, 
 			break
 		}
 
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			break
+		wait := time.Duration(0)
+		if !deadline.IsZero() {
+			wait = time.Until(deadline)
+			if wait <= 0 {
+				break
+			}
 		}
 
-		pkt, err := m.Recv(remaining)
+		pkt, err := m.Recv(wait)
 		if err != nil {
 			if errors.Is(err, ErrTimeout) {
 				break

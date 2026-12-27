@@ -6,9 +6,9 @@
 // golang.org/x/net/bpf — an officially maintained implementation — while this
 // package supplies the filter-string parser that x/net/bpf does not provide.
 //
-// Compile returns instructions in goscapy's sendrecv.BPFInstruction form
-// (suitable for SO_ATTACH_FILTER / BIOCSETF), and Match/MatchFunc run the same
-// program in pure Go via x/net/bpf's virtual machine for offline filtering.
+// Compile returns instructions in [BPFInstruction] form (suitable for
+// SO_ATTACH_FILTER / BIOCSETF), and Match/MatchFunc run the same program in
+// pure Go via x/net/bpf's virtual machine for offline filtering.
 //
 // # Supported filter grammar (Ethernet / DLT_EN10MB link layer)
 //
@@ -33,9 +33,11 @@ import (
 	"strings"
 
 	xbpf "golang.org/x/net/bpf"
-
-	"github.com/smallnest/goscapy/pkg/sendrecv"
 )
+
+// BPFInstruction is a single classic BPF instruction. It is an alias for
+// x/net/bpf.RawInstruction and matches the kernel layouts used by sendrecv.
+type BPFInstruction = xbpf.RawInstruction
 
 // ErrUnsupported indicates the filter uses a construct this assembler does not
 // implement. Callers may fall back to an external compiler (e.g. tcpdump).
@@ -77,11 +79,10 @@ func CompileInstructions(filter string) ([]xbpf.Instruction, error) {
 	return a.resolve()
 }
 
-// Compile parses a filter expression and returns classic BPF instructions in
-// goscapy's sendrecv.BPFInstruction form (an alias for xbpf.RawInstruction),
+// Compile parses a filter expression and returns classic BPF instructions,
 // suitable for kernel attachment. It returns ErrUnsupported for grammar
 // outside the documented subset.
-func Compile(filter string) ([]sendrecv.BPFInstruction, error) {
+func Compile(filter string) ([]BPFInstruction, error) {
 	insts, err := CompileInstructions(filter)
 	if err != nil {
 		return nil, err

@@ -43,9 +43,22 @@ func DefaultOptions() Options {
 	}
 }
 
+func (o Options) withDefaults() Options {
+	defaults := DefaultOptions()
+	if o.Timeout <= 0 {
+		o.Timeout = defaults.Timeout
+	}
+	if o.Concurrency <= 0 {
+		o.Concurrency = defaults.Concurrency
+	}
+	return o
+}
+
 // Arping performs an ARP scan on the given CIDR network.
 // Supports single IP ("192.168.1.1") or CIDR notation ("192.168.1.0/24").
 func Arping(target string, opts Options) (*ArpingResult, error) {
+	opts = opts.withDefaults()
+
 	// Determine if target is a single IP or CIDR.
 	var ips []string
 	var cidr string
@@ -86,27 +99,9 @@ func Arping(target string, opts Options) (*ArpingResult, error) {
 
 	start := time.Now()
 
-	// Parallel scanning with semaphore.
-	var mu sync.Mutex
-	sem := make(chan struct{}, opts.Concurrency)
-	var wg sync.WaitGroup
-
-	for _, ip := range ips {
-		wg.Add(1)
-		go func(targetIP string) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-
-			host := arpProbe(iface, srcMAC, srcIP, targetIP, opts.Timeout)
-			if host != nil {
-				mu.Lock()
-				result.Hosts = append(result.Hosts, *host)
-				mu.Unlock()
-			}
-		}(ip)
-	}
-	wg.Wait()
+	result.Hosts = scanHosts(ips, opts.Concurrency, func(targetIP string) *Host {
+		return arpProbe(iface, srcMAC, srcIP, targetIP, opts.Timeout)
+	})
 
 	result.Duration = time.Since(start)
 
@@ -116,6 +111,33 @@ func Arping(target string, opts Options) (*ArpingResult, error) {
 	})
 
 	return result, nil
+}
+
+func scanHosts(ips []string, concurrency int, probe func(string) *Host) []Host {
+	if concurrency <= 0 {
+		concurrency = 1
+	}
+	sem := make(chan struct{}, concurrency)
+	var (
+		mu    sync.Mutex
+		wg    sync.WaitGroup
+		hosts []Host
+	)
+	for _, ip := range ips {
+		sem <- struct{}{}
+		wg.Add(1)
+		go func(targetIP string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if host := probe(targetIP); host != nil {
+				mu.Lock()
+				hosts = append(hosts, *host)
+				mu.Unlock()
+			}
+		}(ip)
+	}
+	wg.Wait()
+	return hosts
 }
 
 // ArpingSingle performs a single ARP request to one IP.

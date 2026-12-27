@@ -2,6 +2,7 @@ package sendrecv
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/smallnest/goscapy/pkg/packet"
@@ -29,6 +30,8 @@ type SrLoopOptions struct {
 	Timeout time.Duration
 	// Match matches responses against the sent packet. If nil, DefaultMatch is used.
 	Match MatchFunc
+	// Registry dissects received packets. Nil uses packet.DefaultRegistry.
+	Registry *packet.Registry
 }
 
 func (o SrLoopOptions) withDefaults(pkt *packet.Packet) SrLoopOptions {
@@ -62,9 +65,21 @@ func SrpLoop(ctx context.Context, pkt *packet.Packet, iface string, opts SrLoopO
 }
 
 func srLoop(ctx context.Context, pkt *packet.Packet, iface string, opts SrLoopOptions, cb func(LoopResult), l2 bool) ([]LoopResult, error) {
+	if ctx == nil {
+		return nil, fmt.Errorf("sendrecv: nil context")
+	}
+	if pkt == nil {
+		return nil, fmt.Errorf("sendrecv: nil packet")
+	}
+	if iface == "" {
+		return nil, fmt.Errorf("sendrecv: interface is required")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	opts = opts.withDefaults(pkt)
 
-	rx, err := OpenReceiver(iface)
+	rx, err := openReceiverWithRegistry(iface, opts.Registry)
 	if err != nil {
 		return nil, err
 	}
@@ -90,9 +105,12 @@ func srLoop(ctx context.Context, pkt *packet.Packet, iface string, opts SrLoopOp
 		}
 
 		deadline := start.Add(opts.Timeout)
-		resp, ok := collectFirstResponse(rx, deadline, opts.Match, pkt)
+		resp, err := collectFirstResponse(ctx, rx, deadline, opts.Match, pkt)
+		if err != nil {
+			return results, err
+		}
 		res := LoopResult{Sent: start}
-		if ok {
+		if resp != nil {
 			res.Response = resp
 			res.RTT = time.Since(start)
 		}
@@ -127,6 +145,8 @@ type SrFloodOptions struct {
 	Collect bool
 	// Match matches responses when Collect is true. If nil, DefaultMatch is used.
 	Match MatchFunc
+	// Registry dissects received packets. Nil uses packet.DefaultRegistry.
+	Registry *packet.Registry
 }
 
 // SrFlood sends pkt at L3 as fast as allowed (optionally rate-limited by PPS)
@@ -148,40 +168,59 @@ func SrpFlood(ctx context.Context, pkt *packet.Packet, iface string, opts SrFloo
 }
 
 func srFlood(ctx context.Context, pkt *packet.Packet, iface string, opts SrFloodOptions, l2 bool) (int, []*packet.Packet, error) {
+	return srFloodWith(ctx, pkt, iface, opts, l2, platformExchangeDeps())
+}
+
+func srFloodWith(ctx context.Context, pkt *packet.Packet, iface string, opts SrFloodOptions, l2 bool, deps exchangeDeps) (int, []*packet.Packet, error) {
+	if ctx == nil {
+		return 0, nil, fmt.Errorf("sendrecv: nil context")
+	}
+	if pkt == nil {
+		return 0, nil, fmt.Errorf("sendrecv: nil packet")
+	}
+	if iface == "" {
+		return 0, nil, fmt.Errorf("sendrecv: interface is required")
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, nil, err
+	}
 	if opts.Match == nil {
 		opts.Match = DefaultMatch(pkt)
 	}
 
+	runCtx := ctx
 	if opts.Duration > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, opts.Duration)
+		runCtx, cancel = context.WithTimeout(ctx, opts.Duration)
 		defer cancel()
 	}
 
 	// Optional concurrent response collection.
 	var (
-		responses []*packet.Packet
-		rx        Receiver
-		respDone  chan struct{}
+		responses     []*packet.Packet
+		rx            Receiver
+		respDone      chan struct{}
+		cancelCollect context.CancelFunc = func() {}
 	)
 	if opts.Collect {
 		var err error
-		rx, err = OpenReceiver(iface)
+		rx, err = deps.open(iface, nil, opts.Registry)
 		if err != nil {
 			return 0, nil, err
 		}
 		defer func() { _ = rx.Close() }()
 		respDone = make(chan struct{})
+		var collectCtx context.Context
+		collectCtx, cancelCollect = context.WithCancel(runCtx)
+		defer cancelCollect()
 		go func() {
 			defer close(respDone)
 			for {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-				}
-				resp, err := rx.Recv(200 * time.Millisecond)
+				resp, err := RecvContext(collectCtx, rx, 200*time.Millisecond)
 				if err != nil {
+					if collectCtx.Err() != nil {
+						return
+					}
 					continue
 				}
 				if opts.Match(pkt, resp) {
@@ -194,42 +233,47 @@ func srFlood(ctx context.Context, pkt *packet.Packet, iface string, opts SrFlood
 	// Rate limiting.
 	var ticker *time.Ticker
 	if opts.PPS > 0 {
-		ticker = time.NewTicker(time.Second / time.Duration(opts.PPS))
+		interval := time.Second / time.Duration(opts.PPS)
+		if interval <= 0 {
+			interval = time.Nanosecond
+		}
+		ticker = time.NewTicker(interval)
 		defer ticker.Stop()
+	}
+
+	stopCollector := func() {
+		cancelCollect()
+		if opts.Collect {
+			<-respDone
+		}
 	}
 
 	sent := 0
 	for {
 		select {
-		case <-ctx.Done():
-			if opts.Collect {
-				<-respDone
-			}
-			return sent, responses, nil
+		case <-runCtx.Done():
+			stopCollector()
+			return sent, responses, ctx.Err()
 		default:
 		}
 
 		var sendErr error
 		if l2 {
-			sendErr = Sendp(pkt, iface)
+			sendErr = deps.send(pkt, iface, true)
 		} else {
-			sendErr = Send(pkt, iface)
+			sendErr = deps.send(pkt, iface, false)
 		}
 		if sendErr != nil {
-			if opts.Collect {
-				<-respDone
-			}
+			stopCollector()
 			return sent, responses, sendErr
 		}
 		sent++
 
 		if ticker != nil {
 			select {
-			case <-ctx.Done():
-				if opts.Collect {
-					<-respDone
-				}
-				return sent, responses, nil
+			case <-runCtx.Done():
+				stopCollector()
+				return sent, responses, ctx.Err()
 			case <-ticker.C:
 			}
 		}

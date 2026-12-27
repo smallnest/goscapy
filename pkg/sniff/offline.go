@@ -1,10 +1,10 @@
 package sniff
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
-	"sync"
 
 	"github.com/smallnest/goscapy/pkg/bpf"
 	"github.com/smallnest/goscapy/pkg/packet"
@@ -31,6 +31,9 @@ type OfflineConfig struct {
 	// (pkg/bpf). It is combined with Filter (both must pass). Unsupported
 	// expressions cause SniffOffline to return an error. Leave empty to skip.
 	FilterExpr string
+
+	// Registry dissects captured packets. Nil uses packet.DefaultRegistry.
+	Registry *packet.Registry
 }
 
 // SniffOffline reads packets from a pcap or pcapng file and invokes handler
@@ -41,10 +44,17 @@ type OfflineConfig struct {
 // Records that fail to dissect are skipped (offline captures often contain
 // truncated or unsupported frames); dissection errors are not fatal.
 func SniffOffline(cfg OfflineConfig, handler SniffHandler) error {
-	return sniffOffline(cfg, handler, nil)
+	return SniffOfflineContext(context.Background(), cfg, handler)
 }
 
-func sniffOffline(cfg OfflineConfig, handler SniffHandler, done <-chan struct{}) error {
+// SniffOfflineContext checks cancellation between capture records.
+func SniffOfflineContext(ctx context.Context, cfg OfflineConfig, handler SniffHandler) error {
+	if ctx == nil {
+		return fmt.Errorf("sniff: nil context")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if cfg.Path == "" {
 		return fmt.Errorf("sniff: offline path is required")
 	}
@@ -53,17 +63,25 @@ func sniffOffline(cfg OfflineConfig, handler SniffHandler, done <-chan struct{})
 		return fmt.Errorf("sniff: open %q: %w", cfg.Path, err)
 	}
 	defer func() { _ = f.Close() }()
-	return sniffOfflineReader(f, cfg, handler, done)
+	return SniffOfflineReaderContext(ctx, f, cfg, handler)
 }
 
 // SniffOfflineReader is like SniffOffline but reads from an arbitrary
 // io.Reader (e.g. a network stream or embedded capture). The cfg.Path field
 // is ignored.
 func SniffOfflineReader(r io.Reader, cfg OfflineConfig, handler SniffHandler) error {
-	return sniffOfflineReader(r, cfg, handler, nil)
+	return SniffOfflineReaderContext(context.Background(), r, cfg, handler)
 }
 
-func sniffOfflineReader(r io.Reader, cfg OfflineConfig, handler SniffHandler, done <-chan struct{}) error {
+// SniffOfflineReaderContext leaves r open. Cancellation cannot interrupt a
+// blocking Read or a user callback.
+func SniffOfflineReaderContext(ctx context.Context, r io.Reader, cfg OfflineConfig, handler SniffHandler) error {
+	if ctx == nil {
+		return fmt.Errorf("sniff: nil context")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if handler == nil {
 		return fmt.Errorf("sniff: handler is required")
 	}
@@ -82,11 +100,12 @@ func sniffOfflineReader(r io.Reader, cfg OfflineConfig, handler SniffHandler, do
 	}
 
 	var rec pcap.PacketRecord
+	done := ctx.Done()
 	processed := 0
 	for cfg.Count <= 0 || processed < cfg.Count {
 		select {
 		case <-done:
-			return nil
+			return ctx.Err()
 		default:
 		}
 		if err := rd.ReadPacketInto(&rec); err != nil {
@@ -103,7 +122,7 @@ func sniffOfflineReader(r io.Reader, cfg OfflineConfig, handler SniffHandler, do
 		// Rejected BPF records can reuse their buffer. Once parsing starts,
 		// a Raw layer or a custom decoder may retain a slice of the record.
 		rec.Data = rec.Data[:len(rec.Data):len(rec.Data)]
-		pkt, err := rec.Packet()
+		pkt, err := rec.PacketWithRegistry(cfg.Registry)
 		rec.Data = nil
 		if err != nil {
 			continue // skip undissectable records
@@ -112,33 +131,24 @@ func sniffOfflineReader(r io.Reader, cfg OfflineConfig, handler SniffHandler, do
 			continue
 		}
 
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		processed++
 		if !handler(pkt) {
-			break
+			return ctx.Err()
 		}
 	}
 	return nil
 }
 
-// SniffOfflineChan reads a capture file and returns a channel of dissected
-// packets plus a stop function, analogous to SniffChan for live capture.
+// StartOffline runs file capture asynchronously. Wait reports open and read errors.
+func StartOffline(ctx context.Context, cfg OfflineConfig) *Capture {
+	return startCapture(ctx, 0, func(ctx context.Context, h SniffHandler) error { return SniffOfflineContext(ctx, cfg, h) })
+}
+
+// SniffOfflineChan retains the channel API. Use StartOffline to observe errors.
 func SniffOfflineChan(cfg OfflineConfig) (<-chan *packet.Packet, func()) {
-	ch := make(chan *packet.Packet, 64)
-	done := make(chan struct{})
-	stop := sync.OnceFunc(func() { close(done) })
-
-	go func() {
-		defer close(ch)
-		handler := func(pkt *packet.Packet) bool {
-			select {
-			case ch <- pkt:
-				return true
-			case <-done:
-				return false
-			}
-		}
-		_ = sniffOffline(cfg, handler, done)
-	}()
-
-	return ch, stop
+	c := StartOffline(context.Background(), cfg)
+	return c.Packets(), func() { _ = c.Stop() }
 }

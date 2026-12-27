@@ -60,6 +60,9 @@ func SetLVM(li, vn, mode uint8) uint8 {
 	return (li&0x03)<<6 | (vn&0x07)<<3 | (mode & 0x07)
 }
 
-func init() {
-	packet.RegisterLayer("NTP", NewNTP)
+func Register(r *packet.Registry) error {
+	r.RegisterLayer("NTP", NewNTP)
+	r.RegisterHeuristic("UDP", "dport", uint16(123), "NTP")
+	r.RegisterHeuristic("UDP", "sport", uint16(123), "NTP")
+	return nil
 }

@@ -9,12 +9,9 @@ package tls
 
 import (
 	"github.com/smallnest/goscapy/pkg/contrib"
-	_ "github.com/smallnest/goscapy/pkg/layers/tls"
+	layerstls "github.com/smallnest/goscapy/pkg/layers/tls"
 )
 
 func init() {
-	contrib.Register("tls", func() {
-		// The layers/tls init() already ran via the import above.
-		// This function is a no-op marker that the module is loaded.
-	})
+	contrib.Register("tls", layerstls.Register)
 }
